@@ -14,10 +14,13 @@ rlvr_trl/
   eval/math_eval.patch    small patch to Qwen2.5-Eval's math_eval.py
   eval/setup_eval.sh      makes the patched copy at eval/qwen_eval/
   eval/run_eval_ckpts.sh  evaluates every checkpoint of a run (or the base model)
-  eval/aggregate.py       metrics -> CSV, Tab. 8-style summary, curves, boxed ratio
+  eval/aggregate.py       all report tables + figures for E0-E3 (one command, see "Report" below)
+  eval/plots.py           the four presentation figures
+  eval/training_log.py    per-step training metrics from trainer_state.json (no MLflow needed)
   eval/prune.py           after eval: keep only best-avg + final checkpoint weights
   tests/test_rewards.py   reward tests incl. equivalence with verl's compute_score
   tests/test_checkpointing.py  bf16 conversion is bit-identical to a cast; prune safety checks
+  tests/test_aggregate.py      report: smoke run excluded, checkpoint picks, matched steps, all files written
 ```
 
 ## 1. Environments (on the H100 box)
@@ -73,8 +76,29 @@ python -m rlvr_trl.train --config rlvr_trl/configs/format_dsr_sub.yaml
 bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/pi1_r128
 bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/dsr_sub
 bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/format_dsr_sub
-python -m rlvr_trl.eval.aggregate           # -> reports/{summary.md,results_*.csv,curves.png}
+python -m rlvr_trl.eval.aggregate           # -> reports/ (see "Report" below)
 ```
+
+**Report** (`python -m rlvr_trl.eval.aggregate`, eval venv). It covers only the E0–E3 runs (`base`,
+`format_dsr_sub`, `pi1_r128`, `dsr_sub`), so the smoke run is left out. Use `--runs` to choose others. It can be
+re-run any time, including mid-sweep: incomplete checkpoints are marked and never picked as best. Everything is
+written to `reports/`:
+
+| File | Content |
+|---|---|
+| `summary.md` | All tables below with notes, ready to paste |
+| `main_results.csv` | Paper Tab. 8 format: best-avg and final checkpoint per run, the paper's row, and `\boxed{}` % (paper's from Tab. 14) |
+| `per_benchmark_best.csv` | Best score per benchmark and the step it came from (paper Tab. 9 style) |
+| `matched_step_pi1.csv` | Our π1 run vs. paper Tab. 15 at the same steps (0/20/60/500; our checkpoint within ±10 steps) |
+| `training_summary.csv` | Reward at start/end, first step with a 10-step mean ≥ 0.95, entropy, length, s/step, GPU hours |
+| `results_summary.png` | Headline dot plot: ours (final, best-avg) vs. paper, MATH500 and the 6-benchmark average |
+| `eval_curves.png` | MATH500, the 6-benchmark average and the MATH500 `\boxed{}` % vs. step, with the paper's Tab. 15 points |
+| `eval_benchmarks.png` | Each of the 6 benchmarks vs. step |
+| `training_curves.png` | Train accuracy, train `\boxed{}` ratio, entropy, response length, KL and truncation vs. step |
+| `results_long.csv`, `results_wide.csv`, `training_log.csv` | The raw data behind every figure |
+
+The training curves come from `trainer_state.json` in the latest checkpoint, which pruning keeps.
+`training_log.csv` also preserves them, so the report doesn't depend on the checkpoints or on MLflow.
 
 **Pruning** (`--prune`, or `python -m rlvr_trl.eval.prune <run_dir> [--dry-run]`) deletes
 `<run_dir>/checkpoint-*` except the best-avg and the final checkpoint. It refuses to delete anything

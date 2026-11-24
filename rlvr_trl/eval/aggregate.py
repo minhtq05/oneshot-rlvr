@@ -1,13 +1,23 @@
-"""Aggregate Qwen2.5-Eval outputs into the report table, curves and boxed ratios (PLAN.md 4.4).
+"""Build every table and figure for the reproduction report (PLAN.md 4.4 and 7).
 
-    python -m rlvr_trl.eval.aggregate [--outputs outputs] [--report reports]
+    python -m rlvr_trl.eval.aggregate [--outputs outputs] [--report reports] [--runs base,format_dsr_sub,...]
 
-Reads   <outputs>/<run>/eval/checkpoint-<step>/<dataset>/*metrics.json  (and the saved *.jsonl generations)
-Writes  <report>/results_long.csv     run, step, benchmark, acc, boxed_ratio
-        <report>/results_wide.csv     one row per (run, step) with the 6 benchmarks + avg
-        <report>/summary.md           Tab. 8-style table: best-avg and final checkpoint per run, paper numbers
-        <report>/curves.png           MATH500 and 6-benchmark average vs. step (needs matplotlib)
-Base-model eval (run_eval_ckpts.sh --base) appears as run "base", step 0.
+Reads (only the E0-E3 runs by default, so smoke/test runs are left out)
+    <outputs>/<run>/eval/checkpoint-<step>/<dataset>/*metrics.json + saved generations (*.jsonl)
+    <outputs>/<run>/checkpoint-<latest>/trainer_state.json        (training log; the final ckpt survives pruning)
+Writes to <report>/
+    summary.md                 all tables below, with notes, ready to paste
+    main_results.csv           Tab. 8-style: best-avg + final checkpoint per run, paper rows (+ \\boxed{} ratios)
+    per_benchmark_best.csv     best score per benchmark and the step it came from (paper Tab. 9 style)
+    matched_step_pi1.csv       1-shot pi1 vs. paper Tab. 15 at the same training steps
+    training_summary.csv       reward saturation, entropy, length, seconds/step, GPU hours per run
+    results_long.csv / results_wide.csv / training_log.csv          raw data behind every figure
+    results_summary.png        headline dot plot: ours (final, best-avg) vs. paper
+    eval_curves.png            MATH500, 6-benchmark average, MATH500 \\boxed{} ratio vs. step (+ paper Tab. 15)
+    eval_benchmarks.png        each of the 6 benchmarks vs. step
+    training_curves.png        train accuracy, train \\boxed{} ratio, entropy, length, KL, truncation vs. step
+Base-model eval (run_eval_ckpts.sh --base) appears as run "base", step 0. Everything read from outputs/<run>/eval/
+is kept by prune.py, so this can be re-run after pruning.
 """
 
 from __future__ import annotations
@@ -20,6 +30,8 @@ import os
 import re
 from collections import defaultdict
 
+from rlvr_trl.eval.training_log import TRAIN_METRICS, load_training_log, summarize_training
+
 # dataset dir -> column name, in the paper's Tab. 8 order
 BENCHMARKS = {
     "math500": "MATH500",
@@ -31,22 +43,36 @@ BENCHMARKS = {
 }
 COLS = list(BENCHMARKS.values())
 
+EXPERIMENT_RUNS = ["base", "format_dsr_sub", "pi1_r128", "dsr_sub"]  # E0, E1, E2, E3: report order
 RUN_LABELS = {
-    "base": "E0 base",
-    "format_dsr_sub": "E1 format (DSR-sub)",
-    "pi1_r128": "E2 1-shot {pi1}",
-    "dsr_sub": "E3 full DSR-sub",
+    "base": "E0 base model",
+    "format_dsr_sub": "E1 format reward (DSR-sub)",
+    "pi1_r128": "E2 1-shot RLVR {π1}",
+    "dsr_sub": "E3 full-set RLVR (DSR-sub)",
 }
+# The reward each run optimizes (for the saturation statistic).
+OPTIMIZED_REWARD = {"format_dsr_sub": "train_boxed_ratio", "pi1_r128": "train_accuracy", "dsr_sub": "train_accuracy"}
 
-# Paper Tab. 8, best-avg checkpoint (Qwen2.5-Math-1.5B, 2000-step schedule, batch 128).
+# Paper Tab. 8 / Tab. 14 (Qwen2.5-Math-1.5B, best-avg checkpoint of 2000 steps x 128 prompts): accuracy per
+# benchmark in COLS order, then Avg.
 PAPER = {
     "base": [36.0, 6.7, 28.1, 8.1, 22.2, 4.6, 17.6],
     "format_dsr_sub": [65.0, 8.3, 45.9, 17.6, 29.9, 5.4, 28.7],
     "pi1_r128": [72.8, 15.4, 51.6, 29.8, 33.5, 7.1, 35.0],
     "dsr_sub": [73.6, 17.1, 50.6, 32.4, 33.6, 8.3, 35.9],
 }
+# Paper Tab. 14: % of evaluation responses containing \boxed{}, same layout.
+PAPER_BOXED = {
+    "base": [60, 75, 83, 59, 76, 81, 72],
+    "format_dsr_sub": [94, 83, 94, 89, 92, 90, 91],
+    "pi1_r128": [97, 92, 97, 92, 88, 93, 93],
+    "dsr_sub": [100, 99, 100, 99, 99, 100, 99],
+}
+# Paper Tab. 15: 1-shot pi1, MATH500 accuracy (Qwen-Eval) and \boxed{} ratio at intermediate steps.
+PAPER_PI1_BY_STEP = {0: (36.0, 59.6), 20: (53.8, 83.6), 60: (69.8, 97.4), 500: (70.4, 96.6)}
 
 
+# ----------------------------------------------------------------------------------------------- collection
 def _read_metrics(dataset_dir: str) -> float | None:
     files = glob.glob(os.path.join(dataset_dir, "*metrics.json"))
     if not files:
@@ -57,22 +83,21 @@ def _read_metrics(dataset_dir: str) -> float | None:
 
 
 def _boxed_ratio(dataset_dir: str) -> float | None:
-    """Fraction of generations that contain a \\boxed{} (paper Tab. 14)."""
-    files = [f for f in glob.glob(os.path.join(dataset_dir, "*.jsonl"))]
+    """% of generations that contain a \\boxed{} (paper Tab. 14/15)."""
     n = boxed = 0
-    for path in files:
+    for path in glob.glob(os.path.join(dataset_dir, "*.jsonl")):
         with open(path) as f:
             for line in f:
-                sample = json.loads(line)
-                for out in sample.get("code", []):
+                for out in json.loads(line).get("code", []):
                     n += 1
                     boxed += "\\boxed" in out
     return 100.0 * boxed / n if n else None
 
 
-def collect(outputs_dir: str) -> list[dict]:
+def collect(outputs_dir: str, runs: list[str] | None = None) -> list[dict]:
     rows = []
-    for run_dir in sorted(glob.glob(os.path.join(outputs_dir, "*"))):
+    run_dirs = [os.path.join(outputs_dir, r) for r in runs] if runs else sorted(glob.glob(os.path.join(outputs_dir, "*")))
+    for run_dir in run_dirs:
         rows.extend(collect_run(run_dir))
     return rows
 
@@ -108,109 +133,202 @@ def to_wide(rows: list[dict]) -> dict[tuple[str, int], dict]:
     return dict(wide)
 
 
-def _fmt(x):
-    return "–" if x is None else f"{x:.1f}"
+# --------------------------------------------------------------------------------------------------- tables
+def _fmt(x, digits=1):
+    return "–" if x is None else f"{x:.{digits}f}"
 
 
-def summarize(wide: dict) -> str:
-    runs = sorted({run for run, _ in wide}, key=lambda r: list(RUN_LABELS).index(r) if r in RUN_LABELS else 99)
-    header = "| Run | Ckpt | Step | " + " | ".join(COLS) + " | **Avg** | Boxed % (MATH500 / avg) |"
-    lines = [header, "|" + "---|" * (len(COLS) + 5)]
+def _md_table(headers: list[str], rows: list[list]) -> str:
+    lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    lines += ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _write_csv(path: str, headers: list[str], rows: list[list]) -> None:
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(headers)
+        w.writerows(rows)
+
+
+def pick_checkpoints(wide: dict, run: str) -> dict:
+    """{'best': step, 'final': step} for a run (best = highest complete 6-benchmark average)."""
+    steps = sorted(s for r, s in wide if r == run)
+    complete = [s for s in steps if wide[(run, s)]["Avg"] is not None]
+    out = {}
+    if complete:
+        out["best"] = max(complete, key=lambda s: wide[(run, s)]["Avg"])
+    if steps:
+        out["final"] = steps[-1]
+    return out
+
+
+def main_results(wide: dict, runs: list[str]) -> tuple[list[str], list[list]]:
+    headers = ["Run", "Checkpoint", "Step", *COLS, "Avg", "\\boxed{} % MATH500", "\\boxed{} % avg"]
+    rows = []
     for run in runs:
-        steps = sorted(s for r, s in wide if r == run)
-        complete = [s for s in steps if wide[(run, s)]["Avg"] is not None]
-        picks = []
-        if complete:
-            best = max(complete, key=lambda s: wide[(run, s)]["Avg"])
-            picks.append(("best-avg", best))
-            if run != "base":
-                picks.append(("final", steps[-1]))
-        else:
-            picks.append(("final (incomplete)", steps[-1]))
         label = RUN_LABELS.get(run, run)
-        for kind, s in picks:
-            rec = wide[(run, s)]
-            lines.append(
-                f"| {label} | {kind} | {s} | "
-                + " | ".join(_fmt(rec.get(c)) for c in COLS)
-                + f" | **{_fmt(rec['Avg'])}** | {_fmt(rec.get('boxed_MATH500'))} / {_fmt(rec['boxed_avg'])} |"
-            )
-        if run in PAPER:
-            p = PAPER[run]
-            lines.append(
-                f"| {label} | paper (Tab. 8) | – | " + " | ".join(f"{v:.1f}" for v in p[:-1]) + f" | **{p[-1]:.1f}** | |"
-            )
-    note = (
-        "\n\nBest-avg selects the checkpoint on the test benchmarks themselves (the paper's protocol), so it is "
-        "optimistic; the final checkpoint is the honest number. Paper rows use 2000 steps x 128 prompts; ours use "
-        "fewer steps x 32 prompts (see README).\n"
-    )
-    return "\n".join(lines) + note
-
-
-def plot(wide: dict, path: str) -> bool:
-    try:
-        import matplotlib
-
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError:
-        return False
-    fig, axes = plt.subplots(1, 2, figsize=(11, 4), sharex=True)
-    base = wide.get(("base", 0))
-    for ax, metric in zip(axes, ["MATH500", "Avg"]):
-        for run in ["format_dsr_sub", "pi1_r128", "dsr_sub"]:
-            steps = sorted(s for r, s in wide if r == run and wide[(r, s)].get(metric) is not None)
-            if not steps:
+        picks = pick_checkpoints(wide, run)
+        kinds = [("base model", picks.get("final"))] if run == "base" else [
+            ("best-avg", picks.get("best")), ("final", picks.get("final"))]
+        for kind, step in kinds:
+            if step is None:
                 continue
-            xs, ys = steps, [wide[(run, s)][metric] for s in steps]
-            if base and base.get(metric) is not None:
-                xs, ys = [0] + xs, [base[metric]] + ys
-            ax.plot(xs, ys, marker="o", label=RUN_LABELS[run])
-        if base and base.get(metric) is not None:
-            ax.axhline(base[metric], color="gray", ls=":", label="E0 base")
-        ax.set_title(metric if metric != "Avg" else "6-benchmark average")
-        ax.set_xlabel("training step")
-        ax.set_ylabel("accuracy (%)")
-        ax.grid(alpha=0.3)
-    axes[0].legend()
-    fig.tight_layout()
-    fig.savefig(path, dpi=150)
-    return True
+            rec = wide[(run, step)]
+            incomplete = " (incomplete)" if rec["Avg"] is None else ""
+            rows.append([label, kind + incomplete, step, *[_fmt(rec.get(c)) for c in COLS], _fmt(rec["Avg"]),
+                         _fmt(rec.get("boxed_MATH500")), _fmt(rec["boxed_avg"])])
+        if run in PAPER:
+            p, b = PAPER[run], PAPER_BOXED[run]
+            rows.append([label, "paper (Tab. 8/14)", "–" if run == "base" else "best of 2000",
+                         *[f"{v:.1f}" for v in p[:-1]], f"{p[-1]:.1f}",
+                         f"{b[0]}", f"{b[-1]}"])
+    return headers, rows
 
 
+def per_benchmark_best(wide: dict, runs: list[str]) -> tuple[list[str], list[list]]:
+    headers = ["Run", *COLS, "Avg"]
+    rows = []
+    for run in runs:
+        if run == "base":
+            continue
+        steps = [s for r, s in wide if r == run]
+        if not steps:
+            continue
+        cells = []
+        for col in [*COLS, "Avg"]:
+            cand = [(wide[(run, s)][col], s) for s in steps if wide[(run, s)].get(col) is not None]
+            cells.append(f"{max(cand)[0]:.1f} (step {max(cand)[1]})" if cand else "–")
+        rows.append([RUN_LABELS.get(run, run), *cells])
+    return headers, rows
+
+
+def matched_step_pi1(wide: dict) -> tuple[list[str], list[list]]:
+    """Our pi1 run at the paper's Tab. 15 steps (step 0 = base model eval)."""
+    headers = ["Paper step", "Paper MATH500", "Paper \\boxed{} %", "Our step", "Our MATH500", "Our \\boxed{} %"]
+    ours = {s: wide[(r, s)] for r, s in wide if r == "pi1_r128"}
+    if ("base", 0) in wide:
+        ours.setdefault(0, wide[("base", 0)])
+    if len(ours) <= 1:
+        return headers, []
+    rows = []
+    for step, (acc, boxed) in sorted(PAPER_PI1_BY_STEP.items()):
+        # Checkpoints are save_steps apart; only accept one within 10 steps of the paper's step.
+        candidates = [s for s in ours if ours[s].get("MATH500") is not None and abs(s - step) <= 10]
+        nearest = min(candidates, key=lambda s: (abs(s - step), s)) if candidates else None
+        rec = ours.get(nearest, {})
+        rows.append([step, f"{acc:.1f}", f"{boxed:.1f}", "–" if nearest is None else nearest,
+                     _fmt(rec.get("MATH500")), _fmt(rec.get("boxed_MATH500"))])
+    return headers, rows
+
+
+def training_summary(logs: dict, runs: list[str]) -> tuple[list[str], list[list]]:
+    headers = ["Run", "Steps", "Optimized reward", "Reward (first 10 steps)", "Reward (last 10 steps)",
+               "First step with 10-step mean ≥ 0.95", "Entropy first→last", "Response length first→last",
+               "Seconds/step", "GPU hours"]
+    rows = []
+    for run in runs:
+        if run not in OPTIMIZED_REWARD or not logs.get(run):
+            continue
+        s = summarize_training(logs[run], OPTIMIZED_REWARD[run])
+        rows.append([
+            RUN_LABELS.get(run, run), s["steps_logged"], OPTIMIZED_REWARD[run], _fmt(s["reward_first10"], 3),
+            _fmt(s["reward_last10"], 3), s["first_step_reward_ge_0.95"] if s["first_step_reward_ge_0.95"] else "never",
+            f"{_fmt(s['entropy_first10'], 3)} → {_fmt(s['entropy_last10'], 3)}",
+            f"{_fmt(s['length_first10'], 0)} → {_fmt(s['length_last10'], 0)}",
+            _fmt(s["mean_step_time_s"], 0), _fmt(s["train_hours"], 1),
+        ])
+    return headers, rows
+
+
+NOTES = """\
+**Notes**
+- *Best-avg* picks the checkpoint by its score on the test benchmarks themselves (the paper's protocol), so it is
+  optimistic; the *final* checkpoint is the unbiased number.
+- Paper rows are the best-avg checkpoint of a 2000-step run with 128 prompts × 8 samples per step; ours use
+  fewer steps with 32 prompts × 8 samples per step. Compare at matched steps (the π1 table, from paper Tab. 15);
+  for π1 every prompt in a batch is the same example, so the step count is the natural axis.
+- 6-benchmark average = MATH500, AIME24, AMC23, Minerva, OlympiadBench, AIME25 (AIME/AMC: avg@8 at T=0.6; others
+  greedy). All models are evaluated in bf16; the paper evaluated fp32 checkpoints (≈ +2 avg in its Tab. 7).
+- \\boxed{} % = share of evaluation responses that contain a `\\boxed{}` answer. It separates format fixing from
+  reasoning gains (paper Tab. 14/15).
+- Single seed (seed 0), as in the paper. Full list of deviations: `rlvr_trl/README.md` § 3.
+"""
+
+
+# ------------------------------------------------------------------------------------------------------ main
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--outputs", default="outputs")
     ap.add_argument("--report", default="reports")
+    ap.add_argument("--runs", default=",".join(EXPERIMENT_RUNS),
+                    help="comma-separated run directories under --outputs (default: E0-E3 only)")
     args = ap.parse_args()
+    runs = [r for r in args.runs.split(",") if r]
 
-    rows = collect(args.outputs)
+    rows = collect(args.outputs, runs)
     if not rows:
-        raise SystemExit(f"No metrics found under {args.outputs}/*/eval/checkpoint-*/")
+        raise SystemExit(f"No metrics found for runs {runs} under {args.outputs}/<run>/eval/checkpoint-*/")
     os.makedirs(args.report, exist_ok=True)
+    out = lambda name: os.path.join(args.report, name)  # noqa: E731
 
-    with open(os.path.join(args.report, "results_long.csv"), "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["run", "step", "benchmark", "acc", "boxed_ratio"])
-        w.writeheader()
-        w.writerows(sorted(rows, key=lambda r: (r["run"], r["step"], COLS.index(r["benchmark"]))))
-
+    # Raw eval data
+    _write_csv(out("results_long.csv"), ["run", "step", "benchmark", "acc", "boxed_ratio"],
+               [[r["run"], r["step"], r["benchmark"], r["acc"], r["boxed_ratio"]]
+                for r in sorted(rows, key=lambda r: (runs.index(r["run"]), r["step"], COLS.index(r["benchmark"])))])
     wide = to_wide(rows)
-    fields = ["run", "step", *COLS, "Avg", *[f"boxed_{c}" for c in COLS], "boxed_avg"]
-    with open(os.path.join(args.report, "results_wide.csv"), "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fields)
-        w.writeheader()
-        for (run, step), rec in sorted(wide.items()):
-            w.writerow({"run": run, "step": step, **{k: rec.get(k) for k in fields[2:]}})
+    fields = [*COLS, "Avg", *[f"boxed_{c}" for c in COLS], "boxed_avg"]
+    _write_csv(out("results_wide.csv"), ["run", "step", *fields],
+               [[run, step, *[wide[(run, step)].get(k) for k in fields]]
+                for run, step in sorted(wide, key=lambda k: (runs.index(k[0]), k[1]))])
 
-    summary = summarize(wide)
-    with open(os.path.join(args.report, "summary.md"), "w") as f:
+    # Training logs
+    logs = {run: load_training_log(os.path.join(args.outputs, run)) for run in runs if run != "base"}
+    names = list(TRAIN_METRICS.values())
+    _write_csv(out("training_log.csv"), ["run", "step", *names],
+               [[run, r["step"], *[r[n] for n in names]] for run in runs for r in logs.get(run, [])])
+
+    # Tables
+    sections = ["# 1-shot RLVR reproduction: results (Qwen2.5-Math-1.5B)\n"]
+    tables = [
+        ("Main results (paper Tab. 8 format)", "main_results.csv", main_results(wide, runs)),
+        ("Best score per benchmark (ours, paper Tab. 9 style)", "per_benchmark_best.csv",
+         per_benchmark_best(wide, runs)),
+        ("1-shot π1 at matched training steps vs. paper Tab. 15 (MATH500)", "matched_step_pi1.csv",
+         matched_step_pi1(wide)),
+        ("Training dynamics", "training_summary.csv", training_summary(logs, runs)),
+    ]
+    for title, csv_name, (headers, trows) in tables:
+        if not trows:
+            continue
+        _write_csv(out(csv_name), headers, trows)
+        sections.append(f"## {title}\n\n{_md_table(headers, trows)}\n")
+    sections.append(NOTES)
+    summary = "\n".join(sections)
+    with open(out("summary.md"), "w") as f:
         f.write(summary)
     print(summary)
-    if plot(wide, os.path.join(args.report, "curves.png")):
-        print(f"wrote {args.report}/curves.png")
-    else:
-        print("matplotlib not installed; skipped curves.png")
+
+    # Figures
+    from rlvr_trl.eval import plots
+
+    dot_rows = []
+    for run in runs:
+        picks = pick_checkpoints(wide, run)
+        if not picks:
+            continue
+        final = wide[(run, picks["final"])]
+        best = wide[(run, picks["best"])] if "best" in picks and run != "base" else {}
+        paper = dict(zip([*COLS, "Avg"], PAPER[run], strict=True)) if run in PAPER else {}
+        dot_rows.append({"run": run, "label": RUN_LABELS.get(run, run), "final": final, "best": best, "paper": paper})
+    figures = {
+        "results_summary.png": plots.plot_results_summary(dot_rows, out("results_summary.png")),
+        "eval_curves.png": plots.plot_eval_curves(wide, out("eval_curves.png")),
+        "eval_benchmarks.png": plots.plot_eval_benchmarks(wide, COLS, out("eval_benchmarks.png")),
+        "training_curves.png": plots.plot_training_curves(logs, out("training_curves.png")),
+    }
+    for name, ok in figures.items():
+        print(f"{'wrote' if ok else 'skipped (no data yet)'} {out(name)}")
 
 
 if __name__ == "__main__":

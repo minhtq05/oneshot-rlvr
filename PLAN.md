@@ -222,5 +222,6 @@ Order rationale: E0 validates eval for free. E2 is the claim being tested. E3 an
 ## 7. Deliverables
 
 - A Tab. 8-style table: E0–E3 × 6 benchmarks + Avg, with the best-avg step and the final step, next to the paper's numbers.
-- Curves: MATH500 and the 6-benchmark average vs. step; train accuracy, boxed ratio, entropy and response length vs. step (from MLflow, or `trainer_state.json` log_history).
+- Curves: MATH500 and the 6-benchmark average vs. step; train accuracy, boxed ratio, entropy and response length vs. step (from `trainer_state.json` log_history).
+- All of the above, plus per-benchmark bests and the π1 matched-step comparison with paper Tab. 15, are produced by `python -m rlvr_trl.eval.aggregate` into `reports/` (implemented 2026-11-24; see `rlvr_trl/README.md` "Report").
 - A list of deviations from the paper: batch 32 vs 128, 500 vs 2000 steps, TRL vs verl loss details, bf16 eval, and the format reward on the completion only.
