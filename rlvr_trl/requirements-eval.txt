@@ -1,4 +1,4 @@
-# Eval venv, separate from training (Qwen2.5-Eval pins sympy==1.12 and antlr4 4.11.1).
+# Eval venv (Python 3.12), separate from training (Qwen2.5-Eval pins sympy==1.12 and antlr4 4.11.1).
 #   bash rlvr_trl/eval/setup_eval.sh --install     # installs qwen_eval/requirements.txt + latex2sympy
 # plus, for the aggregation/plots:
 matplotlib

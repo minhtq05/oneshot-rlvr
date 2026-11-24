@@ -16,7 +16,14 @@ else
 fi
 
 if [ "${1:-}" = "--install" ]; then
-    # Separate venv from training: Qwen2.5-Eval pins sympy==1.12 / antlr4 4.11.1.
-    pip install -r "$DST/requirements.txt"
+    # Separate venv from training (Python 3.12): Qwen2.5-Eval pins sympy==1.12 / antlr4 4.11.1. With that pin the
+    # resolver picks vllm 0.6.3.post1 + torch 2.4.0 (torch >= 2.5 needs sympy >= 1.13); both support Python 3.12.
+    python -c 'import sys; v = sys.version_info[:2]; print(f"[setup_eval] python {v[0]}.{v[1]}"); sys.exit(0 if v == (3, 12) else 1)' \
+        || echo "[setup_eval] warning: the eval venv is meant to be Python 3.12" >&2
+    # Skip flash_attn: vLLM ships its own attention kernels, and pip would try to compile flash-attn from source.
+    REQS="$(mktemp)"
+    grep -viE '^[[:space:]]*flash[-_]attn' "$DST/requirements.txt" > "$REQS"
+    pip install -r "$REQS"
+    rm -f "$REQS"
     pip install -e "$DST/latex2sympy"
 fi

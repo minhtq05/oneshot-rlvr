@@ -29,8 +29,9 @@ uv pip install -r rlvr_trl/requirements-train.txt
 python -m pytest rlvr_trl/tests -q          # reward + checkpointing tests
 deactivate
 
-# eval venv (separate: Qwen2.5-Eval pins sympy 1.12 / antlr4 4.11.1)
-uv venv .venv-eval -p 3.11 && source .venv-eval/bin/activate
+# eval venv, Python 3.12 (separate: Qwen2.5-Eval pins sympy 1.12 / antlr4 4.11.1, which resolves to
+# vllm 0.6.3.post1 + torch 2.4.0; setup_eval.sh skips the unneeded flash_attn requirement)
+uv venv .venv-eval -p 3.12 && source .venv-eval/bin/activate
 uv pip install pip && bash rlvr_trl/eval/setup_eval.sh --install
 uv pip install -r rlvr_trl/requirements-eval.txt
 ```
