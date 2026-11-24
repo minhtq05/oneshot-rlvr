@@ -1,0 +1,15 @@
+# Training venv (Python 3.11/3.12, CUDA H100). Install vLLM first so it picks the matching torch:
+#   uv pip install -r rlvr_trl/requirements-train.txt
+# After the smoke test passes: uv pip freeze > rlvr_trl/requirements-train.lock
+trl[vllm]==1.18.2        # pinned: train.py relies on GRPOConfig.entropy_coef and TRL 1.18 loss semantics
+transformers>=5.0
+accelerate
+datasets
+pylatexenc
+sympy
+pyyaml
+mlflow                   # report_to: mlflow (HF Trainer MLflowCallback)
+psutil                   # MLflow system metrics
+nvidia-ml-py             # MLflow GPU metrics
+pytest
+# optional: flash-attn (then set attn_implementation: flash_attention_2)

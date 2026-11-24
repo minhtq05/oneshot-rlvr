@@ -1,0 +1,132 @@
+# rlvr_trl: 1-shot RLVR reproduction with TRL + vLLM (1×H100)
+
+Minimal reimplementation of the paper's verl setup for E0–E3 (see `../PLAN.md`). Run all commands from the
+**repo root**. The two reference repos `One-Shot-RLVR/` and `verl/` are read-only.
+
+```
+rlvr_trl/
+  math_grader.py          verbatim copy of verl reward_score/utils/utils.py
+  rewards.py              accuracy_reward (deepscaler.compute_score) + format_reward
+  prepare_data.py         verl parquet -> {prompt, ground_truth}
+  train.py                YAML -> GRPOConfig -> GRPOTrainer
+  bf16_checkpoint.py      on_save callback: rewrites checkpoint weights in bf16
+  configs/                base.yaml + pi1 / dsr_sub / format_dsr_sub / smoke_pi1
+  eval/math_eval.patch    small patch to Qwen2.5-Eval's math_eval.py
+  eval/setup_eval.sh      makes the patched copy at eval/qwen_eval/
+  eval/run_eval_ckpts.sh  evaluates every checkpoint of a run (or the base model)
+  eval/aggregate.py       metrics -> CSV, Tab. 8-style summary, curves, boxed ratio
+  eval/prune.py           after eval: keep only best-avg + final checkpoint weights
+  tests/test_rewards.py   reward tests incl. equivalence with verl's compute_score
+  tests/test_checkpointing.py  bf16 conversion is bit-identical to a cast; prune safety checks
+```
+
+## 1. Environments (on the H100 box)
+
+```bash
+# train venv
+uv venv .venv-train -p 3.12 && source .venv-train/bin/activate
+uv pip install -r rlvr_trl/requirements-train.txt
+python -m pytest rlvr_trl/tests -q          # reward + checkpointing tests
+deactivate
+
+# eval venv (separate: Qwen2.5-Eval pins sympy 1.12 / antlr4 4.11.1)
+uv venv .venv-eval -p 3.11 && source .venv-eval/bin/activate
+uv pip install pip && bash rlvr_trl/eval/setup_eval.sh --install
+uv pip install -r rlvr_trl/requirements-eval.txt
+```
+
+Already verified locally (CPU) and baked into `train.py`:
+- TRL's chat-template render of the training prompts equals the `qwen25-math-cot` eval format exactly
+  (`train.py` re-checks this at startup and aborts on mismatch).
+- Qwen2.5-Math-1.5B's `generation_config.json` lists only `<|endoftext|>` (151643) as EOS. `train.py`
+  therefore passes `stop_token_ids=[151645, 151643]` to vLLM and adds 151645 to the model's EOS list, which
+  TRL uses for the completion mask and the `completions/clipped_ratio` metric.
+- Longest prompt: 857 tokens (DSR-sub), under `max_prompt_length=1024`, so nothing is dropped.
+- A 2-step CPU run with a tiny Qwen2 model (HF generation, no vLLM) runs end to end. It logs both rewards,
+  `entropy`, `policy_loss` and `kl`, and saves vLLM-loadable checkpoints.
+
+## 2. Execution order (PLAN.md 5)
+
+```bash
+# Step 2: E0 base eval (gate: 6-benchmark avg within ~1-1.5 of 17.6, MATH500 ~36)
+source .venv-eval/bin/activate
+bash rlvr_trl/eval/run_eval_ckpts.sh --base
+python -m rlvr_trl.eval.aggregate
+
+# Step 3: smoke test (10 steps, ckpts at 5 and 10), then evaluate one checkpoint end to end
+source .venv-train/bin/activate
+python -m rlvr_trl.train --config rlvr_trl/configs/smoke_pi1.yaml
+source .venv-eval/bin/activate
+bash rlvr_trl/eval/run_eval_ckpts.sh outputs/smoke_pi1 10
+
+# Steps 4-6: E2 (headline), E3, E1. Use nohup/tmux, since each run takes hours
+python -m rlvr_trl.train --config rlvr_trl/configs/pi1.yaml
+python -m rlvr_trl.train --config rlvr_trl/configs/dsr_sub.yaml
+python -m rlvr_trl.train --config rlvr_trl/configs/format_dsr_sub.yaml
+
+# Step 7: checkpoint evals (resumable), pruning, aggregation.
+# Evaluate each run right after it finishes, before starting the next, so pruning keeps disk low.
+bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/pi1_r128
+bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/dsr_sub
+bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/format_dsr_sub
+python -m rlvr_trl.eval.aggregate           # -> reports/{summary.md,results_*.csv,curves.png}
+```
+
+**Pruning** (`--prune`, or `python -m rlvr_trl.eval.prune <run_dir> [--dry-run]`) deletes
+`<run_dir>/checkpoint-*` except the best-avg and the final checkpoint. It refuses to delete anything
+unless every checkpoint in the run has all 6 benchmark metrics. It never touches `<run_dir>/eval/`, which holds
+the metrics and saved generations that `aggregate.py` reads, so the curves and the table are unaffected.
+Don't prune the smoke run before you've looked at it.
+
+Any config value can be overridden on the command line, e.g.
+`python -m rlvr_trl.train --config rlvr_trl/configs/pi1.yaml max_steps=300 vllm_enable_sleep_mode=true`.
+To keep 256 completions/step after changing `per_device_train_batch_size`, set
+`gradient_accumulation_steps` and `steps_per_generation` to the same value, with
+batch × accumulation = 256. For the fallback of 16 prompts × 8, use batch × accumulation = 128.
+
+**Logging (MLflow).** All runs log to the experiment `oneshot-rlvr-trl` in `mlflow.db` at the repo root:
+- every training metric each step, all config values as params, and GPU/CPU system metrics
+- checkpoints are not uploaded (`HF_MLFLOW_LOG_ARTIFACTS=FALSE`)
+
+To view it on the H100 box, run the command below and open the port VSCode forwards:
+```bash
+mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
+```
+- `MLFLOW_TRACKING_URI` / `MLFLOW_EXPERIMENT_NAME` env vars override the config, e.g. to use a tracking server.
+- TRL's completions table is wandb/trackio-only. With MLflow, the samples are in
+  `outputs/<run>/completions/completions_<step>.parquet`: prompt, completion, both rewards and advantage for every
+  completion at every step.
+- The same per-step metrics are also in `trainer_state.json` (`log_history`) of each checkpoint, including the
+  final one that pruning keeps.
+
+**What to check in the smoke test (MLflow / console):**
+- `rewards/accuracy_reward/mean` > 0 at step 1 (about 0.06 expected on π1)
+- `kl` ≈ 0 at the start
+- `completions/mean_length` well below 3072 and `completions/clipped_ratio` low
+- `entropy_coef` = 0.001 is logged, and the console shows `step_time` (seconds/step) for the schedule decision
+  in PLAN.md 3
+- no OOM. If it OOMs: `vllm_enable_sleep_mode=true`, then a lower `vllm_gpu_memory_utilization`, then a
+  smaller per-device batch with more accumulation.
+
+**Disk:** training keeps fp32 master weights, but `save_bf16: true` rewrites each saved checkpoint in bf16
+(≈3.1 GB instead of ≈6.2 GB; see `bf16_checkpoint.py`). Eval loads every model in bf16, and the cast is
+bit-identical (tested), so eval results don't change. Checkpoints are model-only, so fp32 weights wouldn't
+allow resuming either. Peak disk is about 10 × 3.1 ≈ 31 GB for the run being evaluated, plus 2 × 3.1 GB for each
+pruned run.
+
+## 3. Deviations from the paper's verl run
+
+| Item | Paper (verl) | Here | Why / effect |
+|---|---|---|---|
+| Batch | 128 prompts × 8 | 32 prompts × 8 | Fits the 1-GPU budget; compare at matched *steps* |
+| Steps | 2000 (best ckpt often late) | 500 (or 300) | Deadline; late post-saturation gains not covered |
+| Entropy bonus | `pg − 0.001·H`, H = token-mean per micro-batch | TRL built-in `entropy_coef=0.001`: the same per-micro-batch token-mean, averaged over accumulation steps | TRL 1.18 has this natively, so the planned `grpo_entropy.py` subclass is unnecessary. Entropy is on temperature-scaled logits in both |
+| PG aggregation | token-mean per micro-batch | `loss_type=dapo`: token-mean over the whole 256-completion batch | Closest TRL option; both are token-level |
+| KL | `low_var_kl` (k3, clamped ±10), coef 0.001 | k3 unclamped, `beta=0.001` | The clamp rarely binds at this β |
+| IS correction | none | `vllm_importance_sampling_correction=false` | Matches verl and skips an extra forward pass |
+| Reward input | decode(prompt + response) | completion only | Identical for the outcome reward (tested); required for the format reward |
+| Format reward | not released | non-empty `extract_answer(completion)` | Paper App. C.2.3 definition |
+| Grader timeout | none | 10 s SIGALRM per answer (scores 0 on timeout) | Guards long runs against a sympy hang |
+| Eval precision | checkpoints evaluated in fp32 | everything in bf16 | Keeps base and checkpoints comparable (paper Tab. 7: fp32 ≈ +2 avg) |
+| Eval harness | `sort(request_id)`, stop ids only if the path contains "qwen2" | patched: no sort, stop ids always | Newer vLLM / checkpoint paths; generation settings otherwise identical |
+| Seeds | 1 | 1 (`seed: 0`) | Same as the paper |

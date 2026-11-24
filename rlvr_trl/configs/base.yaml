@@ -1,0 +1,59 @@
+# Shared settings for E1-E3. Mapping to the paper's verl run is in PLAN.md 1.1.
+# Keys consumed by train.py (not GRPOConfig): model_name_or_path, train_file, stop_token_ids,
+# attn_implementation, max_prompt_length, mlflow_experiment, mlflow_tracking_uri, save_bf16.
+
+model_name_or_path: Qwen/Qwen2.5-Math-1.5B
+stop_token_ids: [151645, 151643]      # <|im_end|>, <|endoftext|>
+attn_implementation: sdpa             # flash_attention_2 if flash-attn is installed
+max_prompt_length: 1024               # data.max_prompt_length
+mlflow_experiment: oneshot-rlvr-trl
+mlflow_tracking_uri: sqlite:///mlflow.db   # relative path = repo root; view with `mlflow ui --backend-store-uri sqlite:///mlflow.db`
+
+# --- GRPO / PPO objective ---
+num_generations: 8                    # rollout.n
+scale_rewards: group                  # GRPO: (r - mean_group) / std_group
+loss_type: dapo                       # token-mean over the batch (closest to verl masked_mean)
+num_iterations: 1                     # ppo_epochs
+epsilon: 0.2                          # clip_ratio
+beta: 0.001                           # kl_loss_coef (k3 estimator; verl uses low_var_kl = k3 clamped +-10)
+entropy_coef: 0.001                   # entropy_coeff: loss = pg - 0.001 * H (TRL built-in, see README)
+vllm_importance_sampling_correction: false  # verl has no TIS correction; also skips an extra forward pass
+mask_truncated_completions: false
+
+# --- Batch: 32 prompts x 8 = 256 completions, one vLLM call, one optimizer step (fully on-policy) ---
+per_device_train_batch_size: 16
+gradient_accumulation_steps: 16
+steps_per_generation: 16
+
+# --- Optimizer ---
+learning_rate: 1.0e-6
+lr_scheduler_type: constant
+warmup_steps: 0
+weight_decay: 0.01
+max_grad_norm: 1.0
+bf16: true
+gradient_checkpointing: true
+
+# --- Generation ---
+temperature: 0.6
+top_p: 1.0
+top_k: 0
+max_completion_length: 3072
+use_vllm: true
+vllm_mode: colocate
+vllm_gpu_memory_utilization: 0.3
+vllm_max_model_length: 4096
+vllm_enable_sleep_mode: false         # set true if training OOMs next to vLLM
+
+# --- Schedule / logging ---
+max_steps: 500
+save_steps: 50
+save_only_model: true
+save_bf16: true                       # rewrite checkpoint weights in bf16 (eval is bf16 anyway); see bf16_checkpoint.py
+save_strategy: steps
+logging_steps: 1
+log_completions: true
+num_completions_to_print: 1
+report_to: mlflow                     # completion samples also go to outputs/<run>/completions/*.parquet
+eval_strategy: "no"
+seed: 0

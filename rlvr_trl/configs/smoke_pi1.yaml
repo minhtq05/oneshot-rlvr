@@ -1,0 +1,5 @@
+# Smoke test (PLAN.md 5.3): 10 steps of E2, checkpoints at 5 and 10.
+base: pi1.yaml
+run_name: smoke_pi1
+max_steps: 10
+save_steps: 5

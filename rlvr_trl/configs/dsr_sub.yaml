@@ -1,0 +1,5 @@
+# E3: full-set RLVR on DSR-sub (1209 examples), outcome reward.
+base: base.yaml
+run_name: dsr_sub
+train_file: One-Shot-RLVR/data/train/one_shot_rlvr/dsr_sub.parquet
+reward_weights: [1.0, 0.0]   # [accuracy, format]

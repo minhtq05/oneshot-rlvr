@@ -1,0 +1,74 @@
+--- a/math_eval.py
++++ b/math_eval.py
+@@ -48,6 +48,10 @@
+         help="Apply chat template to prompt.",
+     )
+     parser.add_argument("--pipeline_parallel_size", type=int, default=1)
++    # [rlvr_trl] Evaluate every model (base and fp32 RL checkpoints) in bf16 on one GPU; see PLAN.md 4.1.
++    parser.add_argument("--dtype", default="bfloat16", type=str)
++    parser.add_argument("--max_model_len", default=4096, type=int)
++    parser.add_argument("--gpu_memory_utilization", default=0.85, type=float)
+     parser.add_argument(
+         "--adapt_few_shot",
+         action="store_true",
+@@ -109,13 +113,17 @@
+ 
+ def setup(args):
+     # load model
+-    available_gpus = os.environ["CUDA_VISIBLE_DEVICES"].split(",")
++    available_gpus = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")
+     if args.use_vllm:
+         llm = LLM(
+             model=args.model_name_or_path,
+             tensor_parallel_size=len(available_gpus) // args.pipeline_parallel_size,
+             pipeline_parallel_size=args.pipeline_parallel_size,
+             trust_remote_code=True,
++            dtype=args.dtype,
++            max_model_len=args.max_model_len,
++            gpu_memory_utilization=args.gpu_memory_utilization,
++            seed=args.seed,
+         )
+         tokenizer = None
+         if args.apply_chat_template:
+@@ -274,17 +282,11 @@
+                             temperature=args.temperature,
+                             max_tokens=args.max_tokens_per_call,
+                             stop=stop_words,
+-                            stop_token_ids=(
+-                                [151645, 151643]
+-                                if "qwen2" in args.model_name_or_path.lower()
+-                                else None
+-                            ),
++                            # [rlvr_trl] always stop at <|im_end|>/<|endoftext|>: checkpoint paths need not contain "qwen2"
++                            stop_token_ids=[151645, 151643],
+                         ),
+                     )
+-                    
+-                    batch_outputs = sorted(
+-                        batch_outputs, key=lambda x: int(x.request_id)
+-                    )
++                    # [rlvr_trl] LLM.generate returns outputs in input order; newer vLLM request ids are not ints
+                     batch_outputs = [output.outputs[0].text for output in batch_outputs]
+                     outputs.extend(batch_outputs)
+             else:
+@@ -296,17 +298,11 @@
+                         max_tokens=args.max_tokens_per_call,
+                         # n=1,
+                         stop=stop_words,
+-                        stop_token_ids=(
+-                            [151645, 151643]
+-                            if "qwen2" in args.model_name_or_path.lower()
+-                            else None
+-                        ),
++                        # [rlvr_trl] always stop at <|im_end|>/<|endoftext|>: checkpoint paths need not contain "qwen2"
++                        stop_token_ids=[151645, 151643],
+                     ),
+                 )
+-
+-                outputs = sorted(
+-                    outputs, key=lambda x: int(x.request_id)
+-                )  # sort outputs by request_id
++                # [rlvr_trl] LLM.generate returns outputs in input order; newer vLLM request ids are not ints
+                 outputs = [output.outputs[0].text for output in outputs]
+         else:
+             outputs = generate_completions(

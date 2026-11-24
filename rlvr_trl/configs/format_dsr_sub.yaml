@@ -1,0 +1,5 @@
+# E1: format-reward baseline on DSR-sub (reward = 1 iff a non-empty \boxed{} answer parses).
+base: base.yaml
+run_name: format_dsr_sub
+train_file: One-Shot-RLVR/data/train/one_shot_rlvr/dsr_sub.parquet
+reward_weights: [0.0, 1.0]   # [accuracy, format]

@@ -1,0 +1,5 @@
+# E2: 1-shot RLVR on pi1 (128 identical rows), outcome reward.
+base: base.yaml
+run_name: pi1_r128
+train_file: One-Shot-RLVR/data/train/one_shot_rlvr/pi1_r128.parquet
+reward_weights: [1.0, 0.0]   # [accuracy, format]
