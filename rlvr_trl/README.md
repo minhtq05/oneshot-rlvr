@@ -71,6 +71,10 @@ python -m rlvr_trl.train --config rlvr_trl/configs/pi1.yaml
 python -m rlvr_trl.train --config rlvr_trl/configs/dsr_sub.yaml
 python -m rlvr_trl.train --config rlvr_trl/configs/format_dsr_sub.yaml
 
+# In case OOM:
+python -m rlvr_trl.train --config rlvr_trl/configs/dsr_sub.yaml \
+  per_device_train_batch_size=8 gradient_accumulation_steps=32 steps_per_generation=32
+
 # Step 7: checkpoint evals (resumable), pruning, aggregation.
 # Evaluate each run right after it finishes, before starting the next, so pruning keeps disk low.
 bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/pi1_r128
