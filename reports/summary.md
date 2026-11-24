@@ -1,0 +1,46 @@
+# 1-shot RLVR reproduction: results (Qwen2.5-Math-1.5B)
+
+## Main results (paper Tab. 8 format)
+
+| Run | Checkpoint | Step | MATH500 | AIME24 | AMC23 | Minerva | Olympiad | AIME25 | Avg | \boxed{} % MATH500 | \boxed{} % avg |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| E0 base model | base model | 0 | 35.8 | 5.4 | 29.1 | 8.1 | 23.4 | 3.3 | 17.5 | 60.2 | 73.0 |
+| E0 base model | paper (Tab. 8/14) | – | 36.0 | 6.7 | 28.1 | 8.1 | 22.2 | 4.6 | 17.6 | 60 | 72 |
+| E1 format reward (DSR-sub) | paper (Tab. 8/14) | best of 2000 | 65.0 | 8.3 | 45.9 | 17.6 | 29.9 | 5.4 | 28.7 | 94 | 91 |
+| E2 1-shot RLVR {π1} | best-avg | 500 | 67.0 | 8.8 | 41.2 | 17.3 | 31.1 | 5.4 | 28.5 | 95.8 | 89.3 |
+| E2 1-shot RLVR {π1} | final | 500 | 67.0 | 8.8 | 41.2 | 17.3 | 31.1 | 5.4 | 28.5 | 95.8 | 89.3 |
+| E2 1-shot RLVR {π1} | paper (Tab. 8/14) | best of 2000 | 72.8 | 15.4 | 51.6 | 29.8 | 33.5 | 7.1 | 35.0 | 97 | 93 |
+| E3 full-set RLVR (DSR-sub) | paper (Tab. 8/14) | best of 2000 | 73.6 | 17.1 | 50.6 | 32.4 | 33.6 | 8.3 | 35.9 | 100 | 99 |
+
+## Best score per benchmark (ours, paper Tab. 9 style)
+
+| Run | MATH500 | AIME24 | AMC23 | Minerva | Olympiad | AIME25 | Avg |
+|---|---|---|---|---|---|---|---|
+| E2 1-shot RLVR {π1} | 67.0 (step 500) | 10.8 (step 100) | 43.8 (step 350) | 17.3 (step 500) | 31.1 (step 500) | 6.7 (step 100) | 28.5 (step 500) |
+
+## 1-shot π1 at matched training steps vs. paper Tab. 15 (MATH500)
+
+| Paper step | Paper MATH500 | Paper \boxed{} % | Our step | Our MATH500 | Our \boxed{} % |
+|---|---|---|---|---|---|
+| 0 | 36.0 | 59.6 | 0 | 35.8 | 60.2 |
+| 20 | 53.8 | 83.6 | – | – | – |
+| 60 | 69.8 | 97.4 | 50 | 51.4 | 79.4 |
+| 500 | 70.4 | 96.6 | 500 | 67.0 | 95.8 |
+
+## Training dynamics
+
+| Run | Steps | Optimized reward | Reward (first 10 steps) | Reward (last 10 steps) | First step with 10-step mean ≥ 0.95 | Entropy first→last | Response length first→last | Seconds/step | GPU hours |
+|---|---|---|---|---|---|---|---|---|---|
+| E2 1-shot RLVR {π1} | 500 | train_accuracy | 0.110 | 0.999 | 45 | 0.095 → 0.071 | 652 → 486 | 31 | 4.3 |
+
+**Notes**
+- *Best-avg* picks the checkpoint by its score on the test benchmarks themselves (the paper's protocol), so it is
+  optimistic; the *final* checkpoint is the unbiased number.
+- Paper rows are the best-avg checkpoint of a 2000-step run with 128 prompts × 8 samples per step; ours use
+  fewer steps with 32 prompts × 8 samples per step. Compare at matched steps (the π1 table, from paper Tab. 15);
+  for π1 every prompt in a batch is the same example, so the step count is the natural axis.
+- 6-benchmark average = MATH500, AIME24, AMC23, Minerva, OlympiadBench, AIME25 (AIME/AMC: avg@8 at T=0.6; others
+  greedy). All models are evaluated in bf16; the paper evaluated fp32 checkpoints (≈ +2 avg in its Tab. 7).
+- \boxed{} % = share of evaluation responses that contain a `\boxed{}` answer. It separates format fixing from
+  reasoning gains (paper Tab. 14/15).
+- Single seed (seed 0), as in the paper. Full list of deviations: `rlvr_trl/README.md` § 3.

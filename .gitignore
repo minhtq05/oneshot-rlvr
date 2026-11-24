@@ -8,3 +8,5 @@ One-Shot-RLVR/
 verl/mlflow.db
 mlruns/
 mlartifacts/
+.venv-train/
+.venv-eval/
