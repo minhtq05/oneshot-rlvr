@@ -1,6 +1,7 @@
 # Shared settings for E1-E3. Mapping to the paper's verl run is in PLAN.md 1.1.
 # Keys consumed by train.py (not GRPOConfig): model_name_or_path, train_file, stop_token_ids,
-# attn_implementation, max_prompt_length, mlflow_experiment, mlflow_tracking_uri, save_bf16.
+# attn_implementation, max_prompt_length, mlflow_experiment, mlflow_tracking_uri, save_bf16,
+# restore_base_metadata.
 
 model_name_or_path: Qwen/Qwen2.5-Math-1.5B
 stop_token_ids: [151645, 151643]      # <|im_end|>, <|endoftext|>
@@ -49,7 +50,8 @@ vllm_enable_sleep_mode: false         # set true if training OOMs next to vLLM
 max_steps: 500
 save_steps: 50
 save_only_model: true
-save_bf16: true                       # rewrite checkpoint weights in bf16 (eval is bf16 anyway); see bf16_checkpoint.py
+save_bf16: true                       # rewrite checkpoint weights in bf16 (eval is bf16 anyway); see checkpoint_utils.py
+restore_base_metadata: true           # replace transformers-5 config/tokenizer files with the base model's (eval runs transformers 4.45.2)
 save_strategy: steps
 logging_steps: 1
 log_completions: true

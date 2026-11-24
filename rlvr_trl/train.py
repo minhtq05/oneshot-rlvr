@@ -22,7 +22,7 @@ import yaml
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from trl import GRPOConfig, GRPOTrainer
 
-from rlvr_trl.bf16_checkpoint import Bf16CheckpointCallback
+from rlvr_trl.checkpoint_utils import EvalCheckpointCallback
 from rlvr_trl.prepare_data import load_train_dataset, prompt_token_lengths
 from rlvr_trl.rewards import accuracy_reward, format_reward
 
@@ -38,6 +38,7 @@ SCRIPT_KEYS = {
     "mlflow_experiment",
     "mlflow_tracking_uri",
     "save_bf16",
+    "restore_base_metadata",
 }
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -148,13 +149,22 @@ def main():
             train_dataset = train_dataset.select(keep)
         print(f"[train] {len(train_dataset)} prompts, max prompt length {max(lens)} tokens")
 
+    callbacks = []
+    if script.get("save_bf16", False) or script.get("restore_base_metadata", False):
+        callbacks.append(
+            EvalCheckpointCallback(
+                base_model=model_id if script.get("restore_base_metadata", False) else None,
+                bf16=script.get("save_bf16", False),
+            )
+        )
+
     trainer = GRPOTrainer(
         model=model,
         reward_funcs=REWARD_FUNCS,
         args=training_args,
         train_dataset=train_dataset,
         processing_class=tokenizer,
-        callbacks=[Bf16CheckpointCallback()] if script.get("save_bf16", False) else None,
+        callbacks=callbacks or None,
     )
     print(f"[train] eos_token_ids={trainer.eos_token_ids} generation_kwargs={gen_kwargs}")
     print(

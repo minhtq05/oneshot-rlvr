@@ -106,7 +106,7 @@ rlvr_trl/
 ### 2.2 Environment (two venvs, as the paper does)
 
 - **train**: Python 3.11, a recent `trl` (v1.x), its matching `vllm`, `transformers`, `accelerate`, `pylatexenc`, `sympy`, `mlflow`, and optionally `flash-attn`. Pin the exact versions with `uv pip freeze > requirements-train.lock` once the smoke test passes.
-- **eval**: Python 3.12 (decided 2026-11-23), `vllm`, plus `Qwen2.5-Eval/evaluation/requirements.txt` (minus `flash_attn`, which vLLM does not need) and `pip install -e latex2sympy`. This env is separate because the Qwen eval pins `sympy==1.12` and `antlr4==4.11.1`, which conflict with recent torch.
+- **eval**: Python 3.12 (decided 2026-11-23), `vllm`, plus `Qwen2.5-Eval/evaluation/requirements.txt` (minus `flash_attn`, which vLLM does not need; pinned to `vllm==0.6.3.post1` + `transformers==4.45.2`, since vLLM 0.6.3 breaks on transformers 5; RL checkpoints get the base model's 4.x-format config/tokenizer files via `rlvr_trl/checkpoint_utils.py`) and `pip install -e latex2sympy`. This env is separate because the Qwen eval pins `sympy==1.12` and `antlr4==4.11.1`, which conflict with recent torch.
 - **Check:** render one training prompt through TRL's chat-template path and assert that it matches the `qwen25-math-cot` system and user format.
 - **Check:** read `generation_config.json` of Qwen2.5-Math-1.5B. If `<|im_end|>` (151645) is not an EOS token, pass `generation_kwargs={"stop_token_ids":[151645,151643]}`. Otherwise the base model keeps generating past the end of its answer, which wastes rollout time and pollutes the reward.
 

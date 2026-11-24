@@ -7,7 +7,7 @@ import pytest
 import torch
 from transformers import AutoModelForCausalLM, Qwen2Config
 
-from rlvr_trl.bf16_checkpoint import convert_checkpoint_to_bf16
+from rlvr_trl.checkpoint_utils import BASE_METADATA_FILES, fetch_base_metadata, prepare_checkpoint
 from rlvr_trl.eval.aggregate import BENCHMARKS
 from rlvr_trl.eval.prune import main as prune_main
 from rlvr_trl.eval.prune import plan_prune
@@ -29,7 +29,7 @@ def test_bf16_conversion_matches_cast(tmp_path):
     model = _tiny_fp32_checkpoint(ckpt)
     size_before = os.path.getsize(ckpt / "model.safetensors")
 
-    saved = convert_checkpoint_to_bf16(str(ckpt))
+    saved = prepare_checkpoint(str(ckpt), base_files=None, bf16=True)
 
     assert saved > 0
     assert os.path.getsize(ckpt / "model.safetensors") < 0.6 * size_before
@@ -39,7 +39,32 @@ def test_bf16_conversion_matches_cast(tmp_path):
     ref = {k: v.to(torch.bfloat16) for k, v in model.state_dict().items()}
     for k, v in reloaded.state_dict().items():
         assert torch.equal(v, ref[k]), k  # bit-identical to casting the fp32 weights
-    assert convert_checkpoint_to_bf16(str(ckpt)) == 0  # idempotent
+    assert prepare_checkpoint(str(ckpt), base_files=None, bf16=True) == 0  # idempotent
+
+
+def test_restore_base_metadata(tmp_path):
+    base = tmp_path / "base"
+    base.mkdir()
+    for name in BASE_METADATA_FILES:
+        (base / name).write_text(f"base {name}")
+    ckpt = tmp_path / "checkpoint-50"
+    _tiny_fp32_checkpoint(ckpt)
+    (ckpt / "chat_template.jinja").write_text("v5 extra")
+    weights_before = (ckpt / "model.safetensors").stat().st_size
+
+    prepare_checkpoint(str(ckpt), base_files=fetch_base_metadata(str(base)), bf16=True)
+
+    for name in BASE_METADATA_FILES:
+        assert (ckpt / name).read_text() == f"base {name}"
+    assert not (ckpt / "chat_template.jinja").exists()
+    assert (ckpt / "model.safetensors").stat().st_size < 0.6 * weights_before  # weights converted, not replaced
+    assert not list(ckpt.glob("*.tmp"))
+
+
+def test_fetch_base_metadata_requires_all_files(tmp_path):
+    (tmp_path / "config.json").write_text("{}")
+    with pytest.raises(FileNotFoundError):
+        fetch_base_metadata(str(tmp_path))
 
 
 def _fake_run(root, ckpt_steps, eval_avgs, incomplete=()):

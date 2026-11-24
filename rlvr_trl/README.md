@@ -9,7 +9,7 @@ rlvr_trl/
   rewards.py              accuracy_reward (deepscaler.compute_score) + format_reward
   prepare_data.py         verl parquet -> {prompt, ground_truth}
   train.py                YAML -> GRPOConfig -> GRPOTrainer
-  bf16_checkpoint.py      on_save callback: rewrites checkpoint weights in bf16
+  checkpoint_utils.py     on_save callback: bf16 weights + base model's config/tokenizer files (eval compatibility)
   configs/                base.yaml + pi1 / dsr_sub / format_dsr_sub / smoke_pi1
   eval/math_eval.patch    small patch to Qwen2.5-Eval's math_eval.py
   eval/setup_eval.sh      makes the patched copy at eval/qwen_eval/
@@ -29,8 +29,11 @@ uv pip install -r rlvr_trl/requirements-train.txt
 python -m pytest rlvr_trl/tests -q          # reward + checkpointing tests
 deactivate
 
-# eval venv, Python 3.12 (separate: Qwen2.5-Eval pins sympy 1.12 / antlr4 4.11.1, which resolves to
-# vllm 0.6.3.post1 + torch 2.4.0; setup_eval.sh skips the unneeded flash_attn requirement)
+# eval venv, Python 3.12. Separate because Qwen2.5-Eval pins sympy 1.12 / antlr4 4.11.1, which caps vLLM at
+# 0.6.3.post1 (torch 2.4.0). setup_eval.sh pins vllm==0.6.3.post1 and transformers==4.45.2 (vLLM 0.6.3 breaks
+# on transformers 5: no `all_special_tokens_extended`) and skips the unneeded flash_attn requirement.
+# Already have a broken eval venv? Fix it in place:
+#   uv pip install "vllm==0.6.3.post1" "transformers==4.45.2"
 uv venv .venv-eval -p 3.12 && source .venv-eval/bin/activate
 uv pip install pip && bash rlvr_trl/eval/setup_eval.sh --install
 uv pip install -r rlvr_trl/requirements-eval.txt
@@ -109,8 +112,16 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
 - no OOM. If it OOMs: `vllm_enable_sleep_mode=true`, then a lower `vllm_gpu_memory_utilization`, then a
   smaller per-device batch with more accumulation.
 
+**Checkpoint format:** training runs transformers 5 and eval runs transformers 4.45.2, and transformers 5 writes
+`config.json` and tokenizer files that 4.45.2 misreads. With them, `rope_theta` silently falls back to the
+default, and `<|im_end|>` is no longer a special token. `restore_base_metadata: true` therefore replaces those
+files in each checkpoint with the base model's originals; RL only changes the weights. Verified on CPU with the
+real model: a fixed checkpoint loads in 4.45.2 with bit-identical weights, the same tokenization and the same
+config as the base model. `run_eval_ckpts.sh` refuses checkpoints still in the transformers-5 format. Fix older
+checkpoints with `python -m rlvr_trl.checkpoint_utils outputs/<run>` (train venv, idempotent).
+
 **Disk:** training keeps fp32 master weights, but `save_bf16: true` rewrites each saved checkpoint in bf16
-(≈3.1 GB instead of ≈6.2 GB; see `bf16_checkpoint.py`). Eval loads every model in bf16, and the cast is
+(≈3.1 GB instead of ≈6.2 GB; see `checkpoint_utils.py`). Eval loads every model in bf16, and the cast is
 bit-identical (tested), so eval results don't change. Checkpoints are model-only, so fp32 weights wouldn't
 allow resuming either. Peak disk is about 10 × 3.1 ≈ 31 GB for the run being evaluated, plus 2 × 3.1 GB for each
 pruned run.

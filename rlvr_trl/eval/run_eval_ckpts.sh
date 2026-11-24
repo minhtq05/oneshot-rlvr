@@ -59,6 +59,13 @@ for STEP in "${STEPS[@]}"; do
         echo "Skipping $CKPT (no config.json)" >&2
         continue
     fi
+    # transformers-5 configs store rope_theta under rope_parameters; transformers 4.45 (eval env) would silently
+    # fall back to its default. Checkpoints must carry the base model's config (rlvr_trl/checkpoint_utils.py).
+    if ! grep -q '"rope_theta"' "$CKPT/config.json" || grep -q '"rope_parameters"' "$CKPT/config.json"; then
+        echo "$CKPT has a transformers-5 config.json. Fix it first (from the repo root, train venv):" >&2
+        echo "  python -m rlvr_trl.checkpoint_utils $RUN_DIR" >&2
+        exit 1
+    fi
     eval_one "$CKPT" "$RUN_DIR/eval/checkpoint-$STEP"
 done
 
