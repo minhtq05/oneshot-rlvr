@@ -11,6 +11,7 @@
   - `verl/` is upstream verl with the paper's changes applied. Run `git -C verl diff` to see them.
 - **Do not modify** `One-Shot-RLVR/` or `verl/`. All new code goes in `rlvr_trl/`. The only exception is the small eval patch in Section 4.1: apply it to a copy of `Qwen2.5-Eval/evaluation`, or keep it as a `.patch` file.
 - **Where things run:** code is written in this folder on a Mac with no GPU. Training and eval run on a single H100 machine that runs on a VSCode server.
+- **Extension (added 2026-12-01):** the only extension is X1 `pi1_spurious_clip`: E2 (π1) with a random Bernoulli(0.5) reward and 2 optimizer steps per generation so the PPO clip can act (after Shao et al. 2025). Design: `rlvr_trl/README.md` § 4.
 - **Open decision:** the final step count and batch size depend on the deadline (ends in a week and we must start now) and on the per-step time measured in the smoke test (Section 3).
 
 ## 0. Scope

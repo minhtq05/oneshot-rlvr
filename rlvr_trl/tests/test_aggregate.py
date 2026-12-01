@@ -102,3 +102,27 @@ def test_reflection_and_post_saturation(outputs):
     _, rows = aggregate.post_saturation(wide, sat)
     (row,) = rows
     assert row[2] == 100 and row[5] == 150 and row[-1] == "-2.0"
+
+
+def test_spurious_run_in_report(outputs, tmp_path, monkeypatch):
+    """The random-reward extension run is reported, summarized on its random reward, and kept out of the
+    post-saturation table (it does not optimize accuracy)."""
+    pytest.importorskip("matplotlib")
+    for step, acc in [(50, 20.0), (100, 21.0)]:
+        _eval(outputs, "pi1_spurious_clip", step, acc)
+    ck = outputs / "pi1_spurious_clip" / "checkpoint-100"
+    ck.mkdir(parents=True)
+    hist = [{"step": s, "rewards/accuracy_reward/mean": 0.1, "rewards/format_reward/mean": 0.8,
+             "rewards/random_reward/mean": 0.5, "entropy": 0.6, "completions/mean_length": 700.0, "kl": 0.001,
+             "completions/clipped_ratio": 0.0, "step_time": 60.0, "clip_ratio/region_mean": 0.0}
+            for s in range(1, 101)]
+    (ck / "trainer_state.json").write_text(json.dumps({"log_history": hist}))
+
+    report = tmp_path / "reports"
+    monkeypatch.setattr(sys, "argv", ["aggregate", "--outputs", str(outputs), "--report", str(report)])
+    aggregate.main()
+    summary = (report / "summary.md").read_text()
+    assert "X1 {π1}, random reward + clip" in summary
+    training = (report / "training_summary.csv").read_text()
+    assert "train_random_reward" in training and "0.500" in training
+    assert "random reward" not in (report / "post_saturation.csv").read_text()

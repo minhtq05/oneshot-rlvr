@@ -1,7 +1,7 @@
 # Shared settings for E1-E3. Mapping to the paper's verl run is in PLAN.md 1.1.
 # Keys consumed by train.py (not GRPOConfig): model_name_or_path, train_file, stop_token_ids,
 # attn_implementation, max_prompt_length, mlflow_experiment, mlflow_tracking_uri, save_bf16,
-# restore_base_metadata.
+# restore_base_metadata, reward_funcs (default [accuracy, format]), random_reward_prob, random_reward_seed.
 
 model_name_or_path: Qwen/Qwen2.5-Math-1.5B
 stop_token_ids: [151645, 151643]      # <|im_end|>, <|endoftext|>

@@ -16,11 +16,13 @@ import re
 TRAIN_METRICS = {
     "rewards/accuracy_reward/mean": "train_accuracy",  # outcome correctness, logged for every run (weight 0 in E1)
     "rewards/format_reward/mean": "train_boxed_ratio",  # format reward = non-empty \boxed{} answer
+    "rewards/random_reward/mean": "train_random_reward",  # spurious-reward extension only (Bernoulli(0.5))
     "entropy": "entropy",
     "completions/mean_length": "response_length",
     "kl": "kl",
     "completions/clipped_ratio": "clipped_ratio",
     "step_time": "step_time_s",
+    "clip_ratio/region_mean": "clip_ratio",  # fraction of tokens where the PPO clip binds (0 when fully on-policy)
 }
 
 

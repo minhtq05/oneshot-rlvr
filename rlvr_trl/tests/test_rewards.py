@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from rlvr_trl.rewards import accuracy_reward, compute_score, format_reward
+from rlvr_trl.rewards import RandomReward, accuracy_reward, compute_score, format_reward
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -116,3 +116,35 @@ def test_matches_verl_on_prompt_plus_response():
     ]
     for resp, gt in cases:
         assert compute_score(resp, gt) == verl_score("deepscaler", prompt + resp + "<|im_end|>", gt), resp
+
+
+# ------------------------------------------------------------------ spurious (random) reward, extension X1
+def test_random_reward_ignores_content_and_is_reproducible():
+    texts = [conv("\\boxed{12.8}"), conv("garbage"), "plain \\boxed{1}", conv("")] * 64  # 256 completions
+    a = RandomReward(prob=0.5, seed=0)(completions=texts, ground_truth=["12.8"] * len(texts))
+    b = RandomReward(prob=0.5, seed=0)(completions=list(reversed(texts)))
+    assert a == b  # same seed -> same draws, whatever the completions say
+    assert set(a) <= {0.0, 1.0} and len(a) == 256
+    assert 0.4 < sum(a) / len(a) < 0.6
+    assert RandomReward(prob=0.5, seed=1)(completions=texts) != a
+
+
+def test_random_reward_stream_advances_and_respects_prob():
+    r = RandomReward(prob=0.5, seed=0)
+    first, second = r(completions=["x"] * 256), r(completions=["x"] * 256)
+    assert first != second  # a fresh draw at every training step
+    assert RandomReward(prob=0.0)(completions=["x"] * 50) == [0.0] * 50
+    assert RandomReward(prob=1.0)(completions=["x"] * 50) == [1.0] * 50
+    with pytest.raises(ValueError):
+        RandomReward(prob=1.5)
+
+
+def test_random_reward_name_for_trl_logging():
+    import functools
+
+    def get_callable_name(func):  # trl.trainer.utils.get_callable_name (TRL 1.18.2), copied to avoid importing trl
+        while isinstance(func, functools.partial):
+            func = func.func
+        return getattr(func, "__name__", type(func).__name__)
+
+    assert get_callable_name(RandomReward()) == "random_reward"  # -> rewards/random_reward/mean

@@ -46,15 +46,18 @@ BENCHMARKS = {
 }
 COLS = list(BENCHMARKS.values())
 
-EXPERIMENT_RUNS = ["base", "format_dsr_sub", "pi1_r128", "dsr_sub"]  # E0, E1, E2, E3: report order
+# E0, E1, E2, E3, then the spurious-reward extension X1: report order. Missing runs are skipped.
+EXPERIMENT_RUNS = ["base", "format_dsr_sub", "pi1_r128", "dsr_sub", "pi1_spurious_clip"]
 RUN_LABELS = {
     "base": "E0 base model",
     "format_dsr_sub": "E1 format reward (DSR-sub)",
     "pi1_r128": "E2 1-shot RLVR {π1}",
     "dsr_sub": "E3 full-set RLVR (DSR-sub)",
+    "pi1_spurious_clip": "X1 {π1}, random reward + clip",
 }
-# The reward each run optimizes (for the saturation statistic).
-OPTIMIZED_REWARD = {"format_dsr_sub": "train_boxed_ratio", "pi1_r128": "train_accuracy", "dsr_sub": "train_accuracy"}
+# The reward each run optimizes (for the saturation statistic; only train_accuracy runs enter post-saturation).
+OPTIMIZED_REWARD = {"format_dsr_sub": "train_boxed_ratio", "pi1_r128": "train_accuracy", "dsr_sub": "train_accuracy",
+                    "pi1_spurious_clip": "train_random_reward"}
 
 # Paper Tab. 8 / Tab. 14 (Qwen2.5-Math-1.5B, best-avg checkpoint of 2000 steps x 128 prompts): accuracy per
 # benchmark in COLS order, then Avg.

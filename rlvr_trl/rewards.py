@@ -9,10 +9,15 @@ we score the completion alone. The prompt's only `\\boxed{}` is empty, so for th
 model output. It is not in the released code; we apply it to the completion only (see PLAN.md 1.3).
 
 Both functions are passed to every run and selected with `reward_weights`, so each run logs both curves.
+
+`RandomReward` is the extension's spurious reward (Shao et al. 2025, "Spurious Rewards: Rethinking Training Signals
+in RLVR"): Bernoulli(p) per completion, independent of the text. The spurious run adds it as a third function
+(weights [0, 0, 1]), so the true accuracy and the \\boxed{} ratio are still logged.
 """
 
 from __future__ import annotations
 
+import random
 import signal
 import threading
 from contextlib import contextmanager
@@ -98,3 +103,24 @@ def format_reward(completions, **kwargs) -> list[float]:
         ans = extract_answer(_to_text(c))
         rewards.append(1.0 if ans is not None and ans.strip() != "" else 0.0)
     return rewards
+
+
+class RandomReward:
+    """Spurious reward: 1.0 with probability `prob`, else 0.0, drawn independently for every completion.
+
+    It ignores the completion, the prompt and the ground truth. The draws come from a private RNG seeded with
+    `seed`, so a run's reward sequence is reproducible and independent of the global RNG state (vLLM, dataloader).
+    A class, not a closure, so it stays picklable; TRL names it from `__name__`, which gives the log key
+    `rewards/random_reward/mean`.
+    """
+
+    def __init__(self, prob: float = 0.5, seed: int = 0):
+        if not 0.0 <= prob <= 1.0:
+            raise ValueError(f"random reward probability must be in [0, 1], got {prob}")
+        self.__name__ = "random_reward"
+        self.prob = prob
+        self.seed = seed
+        self._rng = random.Random(seed)
+
+    def __call__(self, completions, **kwargs) -> list[float]:
+        return [1.0 if self._rng.random() < self.prob else 0.0 for _ in completions]

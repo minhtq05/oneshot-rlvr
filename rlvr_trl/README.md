@@ -6,11 +6,11 @@ Minimal reimplementation of the paper's verl setup for E0–E3 (see `../PLAN.md`
 ```
 rlvr_trl/
   math_grader.py          verbatim copy of verl reward_score/utils/utils.py
-  rewards.py              accuracy_reward (deepscaler.compute_score) + format_reward
+  rewards.py              accuracy_reward (deepscaler.compute_score) + format_reward + RandomReward (extension)
   prepare_data.py         verl parquet -> {prompt, ground_truth}
   train.py                YAML -> GRPOConfig -> GRPOTrainer
   checkpoint_utils.py     on_save callback: bf16 weights + base model's config/tokenizer files (eval compatibility)
-  configs/                base.yaml + pi1 / dsr_sub / format_dsr_sub / smoke_pi1
+  configs/                base.yaml + pi1 / dsr_sub / format_dsr_sub / smoke_pi1 (+ pi1_spurious_clip, § 4)
   eval/math_eval.patch    small patch to Qwen2.5-Eval's math_eval.py
   eval/setup_eval.sh      makes the patched copy at eval/qwen_eval/
   eval/run_eval_ckpts.sh  evaluates every checkpoint of a run (or the base model)
@@ -172,3 +172,33 @@ pruned run.
 | Eval precision | checkpoints evaluated in fp32 | everything in bf16 | Keeps base and checkpoints comparable (paper Tab. 7: fp32 ≈ +2 avg) |
 | Eval harness | `sort(request_id)`, stop ids only if the path contains "qwen2" | patched: no sort, stop ids always | Newer vLLM / checkpoint paths; generation settings otherwise identical |
 | Seeds | 1 | 1 (`seed: 0`) | Same as the paper |
+
+## 4. Extension X1: spurious (random) reward with an active clip on π1
+
+Motivated by Shao et al. 2025, "Spurious Rewards: Rethinking Training Signals in RLVR": on Qwen2.5-Math, GRPO with a
+reward that carries no information about correctness can still raise MATH500, and the paper traces this to the PPO
+clipping bias. X1 asks whether that happens in the 1-shot setting.
+
+`configs/pi1_spurious_clip.yaml` (run `pi1_spurious_clip`) differs from E2 (π1) in two ways:
+- **Reward:** Bernoulli(0.5) per completion, independent of the text (seeded RNG, `RandomReward` in `rewards.py`).
+- **Clip active:** `steps_per_generation: 32`. One 512-completion generation (64 prompts × 8) feeds 2 optimizer steps
+  of 256, so the second step is off-policy and the importance ratio can leave [0.8, 1.2]. E2, like the paper's verl
+  run, takes one optimizer step per generation: the ratio is exactly 1 (TRL skips the old log-probs) and the clip
+  never binds. Without the clip, a reward independent of the output gives a zero-mean policy gradient.
+
+```bash
+source .venv-train/bin/activate
+python -m rlvr_trl.train --config rlvr_trl/configs/pi1_spurious_clip.yaml
+source .venv-eval/bin/activate
+bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/pi1_spurious_clip
+python -m rlvr_trl.eval.aggregate           # X1 is in the default run list (skipped until it has eval results)
+```
+
+- The startup log prints `optimizer steps per generation batch = 2 (PPO clip can act)`.
+- Accuracy and format are still computed with weight 0, so `rewards/accuracy_reward/mean` (does the model
+  get π1 right by accident?) and the train `\boxed{}` ratio are logged as for E2. `rewards/random_reward/mean`
+  should hover around 0.5.
+- `clip_ratio/region_mean` (`clip_ratio` in `reports/training_log.csv`) shows how often the clip binds.
+- Watch entropy and response length: long, rambling completions make steps slower (`completions/clipped_ratio`).
+- Steps, the optimizer batch and total completions match E2, so compare at matched steps. Each step adds one no-grad
+  forward pass for the old log-probs.

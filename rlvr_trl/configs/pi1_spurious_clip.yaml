@@ -1,0 +1,19 @@
+# Extension X1: 1-shot RLVR on pi1 with a spurious (random) reward and an active PPO clip, after Shao et al. 2025,
+# "Spurious Rewards: Rethinking Training Signals in RLVR", which attributes random-reward gains on Qwen2.5-Math to the
+# clipping bias.
+#
+# Same as E2 (pi1.yaml) except:
+# - reward: each completion gets Bernoulli(0.5), independent of its text. Accuracy and format are still computed
+#   with weight 0, so train accuracy on pi1 and the \boxed{} ratio are logged.
+# - steps_per_generation: 32. Each vLLM call generates 64 prompts x 8 = 512 completions, consumed by 2 optimizer
+#   steps of 256 (the same 32 prompts x 8 per step as E2). The second step is one update off-policy, so the
+#   importance ratio != 1 and the clip can act. (E2 takes one step per generation: ratio = 1, clip inactive.)
+#   Total completions over 500 steps and the optimizer batch are unchanged; each step adds one no-grad forward pass.
+# Check `clip_ratio/region_mean` in the logs to see how often the clip binds.
+base: pi1.yaml
+run_name: pi1_spurious_clip
+reward_funcs: [accuracy, format, random]
+reward_weights: [0.0, 0.0, 1.0]   # [accuracy, format, random]
+random_reward_prob: 0.5           # Shao et al.'s gamma = 0.5
+random_reward_seed: 0
+steps_per_generation: 32          # gradient_accumulation_steps stays 16 -> 2 optimizer steps per generation

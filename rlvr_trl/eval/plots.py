@@ -1,7 +1,8 @@
 """Presentation figures for the reproduction (static PNGs on a light surface, 200 dpi).
 
 Color follows the run, in a fixed categorical order (validated with the dataviz palette checker, all pairs,
-light mode): E2 pi1 = slot 1 blue, E3 DSR-sub = slot 2 orange, E1 format = slot 3 aqua. The base model is a
+light mode): E2 pi1 = slot 1 blue, E3 DSR-sub = slot 2 orange, E1 format = slot 3 aqua, and the spurious-reward
+extension X1 = slot 4 yellow. The base model is a
 neutral gray reference line. Aqua sits below 3:1 contrast on the surface, so every multi-series panel carries
 direct end-of-line labels in addition to the legend, and every figure has a table counterpart in reports/.
 """
@@ -31,8 +32,10 @@ RUN_STYLE = {
     "pi1_r128": {"color": "#2a78d6", "short": "1-shot π1", "label": "E2 1-shot {π1}"},
     "dsr_sub": {"color": "#eb6834", "short": "DSR-sub", "label": "E3 full DSR-sub"},
     "format_dsr_sub": {"color": "#1baf7a", "short": "format", "label": "E1 format reward"},
+    # Extension (slot 4; the 4-slot set passes the adjacent-pair CVD/normal-vision checks, light mode).
+    "pi1_spurious_clip": {"color": "#f2a600", "short": "π1 random+clip", "label": "X1 {π1} random reward + clip"},
 }
-RL_RUNS = ["pi1_r128", "dsr_sub", "format_dsr_sub"]
+RL_RUNS = ["pi1_r128", "dsr_sub", "format_dsr_sub", "pi1_spurious_clip"]
 
 # Paper Tab. 15: 1-shot RLVR with pi1 on Qwen2.5-Math-1.5B, MATH500 (Qwen-Eval) accuracy and \boxed{} ratio by step.
 PAPER_PI1_BY_STEP = {0: (36.0, 59.6), 20: (53.8, 83.6), 60: (69.8, 97.4), 500: (70.4, 96.6)}

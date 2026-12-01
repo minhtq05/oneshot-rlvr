@@ -24,12 +24,32 @@ from trl import GRPOConfig, GRPOTrainer
 
 from rlvr_trl.checkpoint_utils import EvalCheckpointCallback
 from rlvr_trl.prepare_data import load_train_dataset, prompt_token_lengths
-from rlvr_trl.rewards import accuracy_reward, format_reward
+from rlvr_trl.rewards import RandomReward, accuracy_reward, format_reward
 
-# Order matters: reward_weights in the configs are [accuracy, format].
-REWARD_FUNCS = [accuracy_reward, format_reward]
+# `reward_funcs` in a config lists these names; reward_weights follow the same order. The default
+# [accuracy, format] is what E1-E3 use; the spurious-reward extension adds "random".
+DEFAULT_REWARD_FUNCS = ["accuracy", "format"]
+
+
+def build_reward_funcs(names: list[str], script: dict, seed: int) -> list:
+    funcs = []
+    for name in names:
+        if name == "accuracy":
+            funcs.append(accuracy_reward)
+        elif name == "format":
+            funcs.append(format_reward)
+        elif name == "random":
+            funcs.append(RandomReward(prob=float(script.get("random_reward_prob", 0.5)),
+                                      seed=int(script.get("random_reward_seed", seed))))
+        else:
+            raise ValueError(f"Unknown reward function {name!r}; expected accuracy, format or random")
+    return funcs
+
 
 SCRIPT_KEYS = {
+    "reward_funcs",
+    "random_reward_prob",
+    "random_reward_seed",
     "model_name_or_path",
     "train_file",
     "stop_token_ids",
@@ -158,9 +178,15 @@ def main():
             )
         )
 
+    reward_names = list(script.get("reward_funcs") or DEFAULT_REWARD_FUNCS)
+    reward_funcs = build_reward_funcs(reward_names, script, training_args.seed)
+    if training_args.reward_weights is not None and len(training_args.reward_weights) != len(reward_funcs):
+        raise ValueError(f"reward_weights {training_args.reward_weights} must have one entry per reward function "
+                         f"{reward_names}")
+
     trainer = GRPOTrainer(
         model=model,
-        reward_funcs=REWARD_FUNCS,
+        reward_funcs=reward_funcs,
         args=training_args,
         train_dataset=train_dataset,
         processing_class=tokenizer,
@@ -169,8 +195,18 @@ def main():
     print(f"[train] eos_token_ids={trainer.eos_token_ids} generation_kwargs={gen_kwargs}")
     print(
         f"[train] prompts/step={training_args.generation_batch_size // training_args.num_generations} "
-        f"completions/step={training_args.generation_batch_size} reward_weights={training_args.reward_weights}"
+        f"completions/step={training_args.generation_batch_size} reward_funcs={reward_names} "
+        f"reward_weights={training_args.reward_weights}"
     )
+    random_funcs = [f for f in reward_funcs if isinstance(f, RandomReward)]
+    if random_funcs:
+        print(f"[train] random reward: p={random_funcs[0].prob} seed={random_funcs[0].seed}")
+    # Off-policy minibatches are what let the PPO clip act (Shao et al.'s mechanism for random-reward gains).
+    # With one optimizer step per generation the importance ratio is exactly 1 and the clip never binds.
+    opt_steps_per_gen = training_args.steps_per_generation * training_args.num_iterations
+    opt_steps_per_gen //= training_args.gradient_accumulation_steps
+    print(f"[train] optimizer steps per generation batch = {max(opt_steps_per_gen, 1)} "
+          f"({'PPO clip can act' if opt_steps_per_gen > 1 else 'fully on-policy, ratio = 1, clip inactive'})")
     # The Trainer also saves a checkpoint at the last step, so checkpoint-{max_steps} always exists.
     trainer.train()
 
