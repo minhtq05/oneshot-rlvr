@@ -12,18 +12,20 @@ from rlvr_trl.eval.aggregate import BENCHMARKS, matched_step_pi1, to_wide, colle
 EXPECTED_FILES = [
     "summary.md", "main_results.csv", "per_benchmark_best.csv", "matched_step_pi1.csv", "training_summary.csv",
     "results_long.csv", "results_wide.csv", "training_log.csv",
+    "post_saturation.csv",
     "results_summary.png", "eval_curves.png", "eval_benchmarks.png", "training_curves.png",
+    "post_saturation.png", "reflection_words.png",
 ]
 
 
-def _eval(root, run, step, acc, skip=()):
+def _eval(root, run, step, acc, skip=(), code=("\\boxed{1}",)):
     for ds in BENCHMARKS:
         if ds in skip:
             continue
         d = root / run / "eval" / f"checkpoint-{step}" / ds
         d.mkdir(parents=True)
         (d / "x_metrics.json").write_text(json.dumps({"acc": acc, "total_acc": acc}))
-        (d / "x.jsonl").write_text(json.dumps({"idx": 0, "code": ["\\boxed{1}"]}) + "\n")
+        (d / "x.jsonl").write_text(json.dumps({"idx": 0, "code": list(code)}) + "\n")
 
 
 def _train_log(root, run, last_step):
@@ -40,8 +42,10 @@ def _train_log(root, run, last_step):
 def outputs(tmp_path):
     root = tmp_path / "outputs"
     _eval(root, "base", 0, 17.0)
-    for step, acc in [(50, 25.0), (100, 30.0), (150, 28.0)]:
+    for step, acc in [(50, 25.0), (100, 30.0)]:
         _eval(root, "pi1_r128", step, acc)
+    # 2 responses per benchmark, one with a reflection word (case-insensitive) and no \\boxed{}
+    _eval(root, "pi1_r128", 150, 28.0, code=("\\boxed{1}", "Let me ReCheck: 2"))
     _eval(root, "dsr_sub", 50, 26.0)
     _eval(root, "dsr_sub", 100, 31.0, skip=("aime25x8",))  # still being evaluated
     _eval(root, "smoke_pi1", 10, 99.0)  # must never appear in the report
@@ -81,3 +85,20 @@ def test_end_to_end_report(outputs, tmp_path, monkeypatch):
     log_lines = (report / "training_log.csv").read_text().strip().splitlines()
     assert len(log_lines) == 1 + 150  # header + one row per step, end-of-training entry dropped
     assert os.path.getsize(report / "eval_curves.png") > 10_000
+
+
+def test_reflection_and_post_saturation(outputs):
+    wide = to_wide(collect(str(outputs), aggregate.EXPERIMENT_RUNS))
+    assert wide[("pi1_r128", 100)]["reflect_pct"] == 0.0
+    assert wide[("pi1_r128", 150)]["reflect_count"] == 6  # one per benchmark
+    assert wide[("pi1_r128", 150)]["reflect_pct"] == 50.0
+    assert wide[("pi1_r128", 150)]["boxed_avg"] == 50.0
+    assert wide[("dsr_sub", 100)]["reflect_pct"] is None  # a benchmark is missing
+
+    from rlvr_trl.eval.training_log import load_training_log
+    logs = {"pi1_r128": load_training_log(str(outputs / "pi1_r128"))}
+    sat = aggregate.saturation_steps(logs, aggregate.EXPERIMENT_RUNS)
+    assert set(sat) == {"pi1_r128"} and 95 <= sat["pi1_r128"] <= 100  # 10-step mean of min(1, s/100)
+    _, rows = aggregate.post_saturation(wide, sat)
+    (row,) = rows
+    assert row[2] == 100 and row[5] == 150 and row[-1] == "-2.0"

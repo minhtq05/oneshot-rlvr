@@ -8,6 +8,8 @@ direct end-of-line labels in addition to the legend, and every figure has a tabl
 
 from __future__ import annotations
 
+import math
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -53,17 +55,22 @@ def _direct_labels(ax, items, min_gap_frac=0.07):
     """items: [(x, y, text)]. Label each line end on its right, nudged apart vertically, in secondary ink."""
     if not items:
         return
-    lo, hi = ax.get_ylim()
+    # Spread labels in display-proportional units: log10(y) on a log axis, y otherwise.
+    log = ax.get_yscale() == "log"
+    fwd, inv = (math.log10, lambda v: 10 ** v) if log else (lambda v: v, lambda v: v)
+    lo, hi = (fwd(v) for v in ax.get_ylim())
     gap = (hi - lo) * min_gap_frac
     items = sorted(items, key=lambda t: t[1])
     # Bottom-up pass spreads labels apart; top-down pass pulls them back under the axis top if they overflowed.
     ys = []
     for _, y, _ in items:
+        y = fwd(y)
         ys.append(y if not ys or y - ys[-1] >= gap else ys[-1] + gap)
     ceiling = hi - gap / 2
     for i in range(len(ys) - 1, -1, -1):
         limit = ceiling if i == len(ys) - 1 else ys[i + 1] - gap
         ys[i] = min(ys[i], limit)
+    ys = [inv(y) for y in ys]
     # 10 pt clears the line-end marker and an overlaid paper marker at the same step.
     trans = offset_copy(ax.transData, fig=ax.figure, x=10, y=0, units="points")
     for (x, _, text), y_lab in zip(items, ys, strict=True):
@@ -117,17 +124,21 @@ def plot_eval_curves(wide, path) -> bool:
         if base is not None and base.get(metric) is not None:
             ax.axhline(base[metric], color=BASE_GRAY, ls="--", lw=1.2)
         if paper_idx is not None and "pi1_r128" in runs:
+            # Dashed + hollow markers, with its own end label, so it can't be read as another of our runs.
             px = sorted(PAPER_PI1_BY_STEP)
-            ax.plot(px, [PAPER_PI1_BY_STEP[s][paper_idx] for s in px], ls="none", marker="D", ms=7,
-                    mfc=SURFACE, mec=RUN_STYLE["pi1_r128"]["color"], mew=1.8)
+            py = [PAPER_PI1_BY_STEP[s][paper_idx] for s in px]
+            ax.plot(px, py, ls=(0, (3, 2)), lw=1.2, marker="D", ms=7, color=RUN_STYLE["pi1_r128"]["color"],
+                    mfc=SURFACE, mec=RUN_STYLE["pi1_r128"]["color"], mew=1.8, alpha=0.9)
+            ends.append((px[-1], py[-1], "paper π1"))
         ax.set_title(title, loc="left")
         ax.set_xlabel("training step")
         axes_ends.append((ax, ends))
     _finish_labels(axes_ends, xmax)
     extra = [Line2D([], [], color=BASE_GRAY, ls="--", label="E0 base model")]
     if "pi1_r128" in runs:
-        extra.append(Line2D([], [], ls="none", marker="D", ms=7, mfc=SURFACE, mec=RUN_STYLE["pi1_r128"]["color"],
-                            mew=1.8, label="paper 1-shot π1 (Tab. 15)"))
+        extra.append(Line2D([], [], ls=(0, (3, 2)), lw=1.2, marker="D", ms=7, color=RUN_STYLE["pi1_r128"]["color"],
+                            mfc=SURFACE, mec=RUN_STYLE["pi1_r128"]["color"], mew=1.8,
+                            label="paper 1-shot π1 (Tab. 15; Avg not reported)"))
     fig.legend(handles=_legend_handles(runs, extra), loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.02))
     fig.tight_layout(rect=(0, 0.07, 1, 1))
     fig.savefig(path, dpi=200)
@@ -197,6 +208,11 @@ def plot_training_curves(logs: dict[str, list[dict]], path, window: int = 10) ->
             ax.plot(xs, smooth, color=color, lw=1.8)
             ends.append((xs[-1], smooth[-1], RUN_STYLE[run]["short"]))
             xmax = max(xmax, xs[-1])
+        if key == "kl" and ends:
+            # Unclamped k3 can spike by 5 orders of magnitude on one step (verl clamps it at 10); log scale keeps
+            # the typical 1e-3..1e-2 range readable.
+            ax.set_yscale("log")
+            title += " (log scale)"
         ax.set_title(title, loc="left")
         axes_ends.append((ax, ends))
     _finish_labels(axes_ends, xmax)
@@ -207,6 +223,93 @@ def plot_training_curves(logs: dict[str, list[dict]], path, window: int = 10) ->
     handles = [Line2D([], [], color=RUN_STYLE[r]["color"], lw=1.8, label=RUN_STYLE[r]["label"]) for r in runs]
     fig.legend(handles=handles + extra, loc="lower center", ncol=5, bbox_to_anchor=(0.5, -0.01))
     fig.tight_layout(rect=(0, 0.05, 1, 1))
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+    return True
+
+
+OUTCOME_RUNS = ["pi1_r128", "dsr_sub"]  # runs trained on the outcome reward (paper Fig. 2)
+
+
+def plot_post_saturation(wide, logs: dict[str, list[dict]], path, sat_steps: dict[str, int | None],
+                         window: int = 10) -> bool:
+    """Paper Fig. 2: train accuracy (left axis) vs. 6-benchmark test average (right axis), one panel per
+    outcome-reward run. A dotted line marks where the 10-step train accuracy first reaches 95%."""
+    runs = [r for r in OUTCOME_RUNS if logs.get(r) and any(k[0] == r for k in wide)]
+    if not runs:
+        return False
+    _style()
+    base = wide.get(("base", 0))
+    fig, axes = plt.subplots(1, len(runs), figsize=(6.6 * len(runs), 4.4), squeeze=False)
+    test_lo, test_hi = [], []
+    twins = []
+    for ax, run in zip(axes[0], runs, strict=True):
+        color = RUN_STYLE[run]["color"]
+        rows = [r for r in logs[run] if r["train_accuracy"] is not None]
+        xs = [r["step"] for r in rows]
+        ys = [100 * v for v in rolling_mean([r["train_accuracy"] for r in rows], window)]
+        ax.plot(xs, ys, color=color, lw=1.6, alpha=0.45)
+        ax.set_ylim(0, 105)
+        ax.set_ylabel("train accuracy (%), 10-step mean")
+        ax.set_xlabel("training step")
+        ax.set_title(RUN_STYLE[run]["label"], loc="left")
+
+        tw = ax.twinx()
+        tw.grid(False)
+        tw.spines["right"].set_visible(True)
+        tx, ty = _series(wide, run, "Avg", base)
+        tw.plot(tx, ty, color=color, marker="o", lw=1.8)
+        tw.set_ylabel("test: 6-benchmark average (%)")
+        test_lo.append(min(ty))
+        test_hi.append(max(ty))
+        twins.append(tw)
+
+        sat = sat_steps.get(run)
+        if sat is not None:
+            ax.axvline(sat, color=TEXT_2, ls=":", lw=1.2)
+            after = [(s, v) for s, v in zip(tx, ty, strict=True) if s >= sat]
+            note = f"train acc ≥ 95% at step {sat}"
+            if len(after) >= 2:
+                note += f"\ntest avg after that: {after[0][1]:.1f} → {after[-1][1]:.1f} (+{after[-1][1] - after[0][1]:.1f})"
+            ax.annotate(note, (sat, 6), xytext=(6, 0), textcoords="offset points", fontsize=9, color=TEXT_2,
+                        va="bottom", ha="left")
+        else:
+            ax.text(0.02, 0.04, "train accuracy never reaches 95%", transform=ax.transAxes, fontsize=9,
+                    color=TEXT_2)
+    lo, hi = min(test_lo), max(test_hi)
+    for tw in twins:  # shared test-axis range so panels compare at a glance
+        tw.set_ylim(lo - 1.5, hi + 1.5)
+    legend = [Line2D([], [], color=TEXT_2, lw=1.6, alpha=0.45, label="train accuracy (left axis)"),
+              Line2D([], [], color=TEXT_2, marker="o", lw=1.8, label="test 6-benchmark average (right axis)")]
+    fig.legend(handles=legend, loc="lower center", ncol=2, bbox_to_anchor=(0.5, -0.01))
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
+    return True
+
+
+def plot_reflection_words(wide, path) -> bool:
+    """Paper Fig. 4 (right): share of evaluation responses containing "rethink", "recheck" or "recalculate"."""
+    runs = [r for r in RL_RUNS if any(k[0] == r and v.get("reflect_pct") is not None for k, v in wide.items())]
+    if not runs:
+        return False
+    _style()
+    base = wide.get(("base", 0))
+    fig, ax = plt.subplots(figsize=(7, 4.4))
+    ends, xmax = [], 0
+    for run in runs:
+        xs, ys = _series(wide, run, "reflect_pct", base)
+        ax.plot(xs, ys, marker="o", color=RUN_STYLE[run]["color"])
+        ends.append((xs[-1], ys[-1], RUN_STYLE[run]["short"]))
+        xmax = max(xmax, xs[-1])
+    if base is not None and base.get("reflect_pct") is not None:
+        ax.axhline(base["reflect_pct"], color=BASE_GRAY, ls="--", lw=1.2)
+    ax.set_title("Eval responses with rethink / recheck / recalculate (%)", loc="left")
+    ax.set_xlabel("training step")
+    _finish_labels([(ax, ends)], xmax)
+    extra = [Line2D([], [], color=BASE_GRAY, ls="--", label="E0 base model")]
+    fig.legend(handles=_legend_handles(runs, extra), loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.01))
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
     fig.savefig(path, dpi=200)
     plt.close(fig)
     return True
@@ -231,12 +334,18 @@ def plot_results_summary(rows: list[dict], path) -> bool:
                 ax.plot([min(vals), max(vals)], [y, y], color=GRID, lw=3, zorder=1, solid_capstyle="round")
             if row["paper"].get(metric) is not None:
                 ax.plot(row["paper"][metric], y, marker="o", ms=10, mfc=SURFACE, mec=color, mew=2, zorder=3)
-            if row["best"].get(metric) is not None:
-                ax.plot(row["best"][metric], y, marker="D", ms=8, color=color, zorder=4, mec=SURFACE, mew=1.5)
             if row["final"].get(metric) is not None:
                 ax.plot(row["final"][metric], y, marker="o", ms=9, color=color, zorder=5, mec=SURFACE, mew=1.5)
-                ax.annotate(f"{row['final'][metric]:.1f}", (row["final"][metric], y), xytext=(0, 9),
+                ax.annotate(f"{row['final'][metric]:.1f}", (row["final"][metric], y), xytext=(0, 12),
                             textcoords="offset points", ha="center", fontsize=9, color=TEXT_2)
+            best = row["best"].get(metric)
+            if best is not None:
+                # Hollow and larger, drawn on top: when best-avg is the final checkpoint it frames the final dot
+                # instead of hiding under it; otherwise it stands alone with its value below.
+                ax.plot(best, y, marker="D", ms=14, mfc="none", mec=color, mew=1.6, zorder=6)
+                if row["final"].get(metric) is None or abs(best - row["final"][metric]) >= 0.05:
+                    ax.annotate(f"{best:.1f}", (best, y), xytext=(0, -11), textcoords="offset points",
+                                ha="center", va="top", fontsize=9, color=TEXT_2)
         ax.set_title(title, loc="left", pad=12)
         ax.grid(axis="y", visible=False)
         ax.set_ylim(-0.6, len(rows) - 0.3)  # headroom so the top row's value label clears the title
@@ -244,7 +353,8 @@ def plot_results_summary(rows: list[dict], path) -> bool:
     axes[0].tick_params(axis="y", length=0, labelsize=11, labelcolor=TEXT)
     legend = [
         Line2D([], [], ls="none", marker="o", ms=9, color=TEXT_2, label="ours, final checkpoint"),
-        Line2D([], [], ls="none", marker="D", ms=8, color=TEXT_2, label="ours, best-avg checkpoint"),
+        Line2D([], [], ls="none", marker="D", ms=12, mfc="none", mec=TEXT_2, mew=1.6,
+               label="ours, best-avg checkpoint (framing the dot = same as final)"),
         Line2D([], [], ls="none", marker="o", ms=10, mfc=SURFACE, mec=TEXT_2, mew=2,
                label="paper (Tab. 8, best-avg, 2000 steps)"),
     ]

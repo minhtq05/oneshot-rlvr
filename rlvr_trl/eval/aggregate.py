@@ -11,11 +11,14 @@ Writes to <report>/
     per_benchmark_best.csv     best score per benchmark and the step it came from (paper Tab. 9 style)
     matched_step_pi1.csv       1-shot pi1 vs. paper Tab. 15 at the same training steps
     training_summary.csv       reward saturation, entropy, length, seconds/step, GPU hours per run
+    post_saturation.csv        test accuracy at train-accuracy saturation vs. final (paper Sec. 3.2.2)
     results_long.csv / results_wide.csv / training_log.csv          raw data behind every figure
     results_summary.png        headline dot plot: ours (final, best-avg) vs. paper
     eval_curves.png            MATH500, 6-benchmark average, MATH500 \\boxed{} ratio vs. step (+ paper Tab. 15)
     eval_benchmarks.png        each of the 6 benchmarks vs. step
     training_curves.png        train accuracy, train \\boxed{} ratio, entropy, length, KL, truncation vs. step
+    post_saturation.png        train accuracy vs. test average per outcome-reward run (paper Fig. 2)
+    reflection_words.png       % of eval responses with rethink/recheck/recalculate vs. step (paper Fig. 4)
 Base-model eval (run_eval_ckpts.sh --base) appears as run "base", step 0. Everything read from outputs/<run>/eval/
 is kept by prune.py, so this can be re-run after pruning.
 """
@@ -82,16 +85,23 @@ def _read_metrics(dataset_dir: str) -> float | None:
     return float(m.get("total_acc", m["acc"]))
 
 
-def _boxed_ratio(dataset_dir: str) -> float | None:
-    """% of generations that contain a \\boxed{} (paper Tab. 14/15)."""
-    n = boxed = 0
+REFLECTION_WORDS = ("rethink", "recheck", "recalculate")  # paper Sec. 3.2.2 / Fig. 4 (right)
+
+
+def _response_stats(dataset_dir: str) -> dict:
+    """From the saved generations: % with a \\boxed{} (paper Tab. 14/15), and how many responses contain a
+    reflection word (paper Fig. 4, case-insensitive)."""
+    n = boxed = reflect = 0
     for path in glob.glob(os.path.join(dataset_dir, "*.jsonl")):
         with open(path) as f:
             for line in f:
                 for out in json.loads(line).get("code", []):
                     n += 1
                     boxed += "\\boxed" in out
-    return 100.0 * boxed / n if n else None
+                    low = out.lower()
+                    reflect += any(w in low for w in REFLECTION_WORDS)
+    return {"boxed_ratio": 100.0 * boxed / n if n else None, "reflect_count": reflect if n else None,
+            "n_responses": n or None}
 
 
 def collect(outputs_dir: str, runs: list[str] | None = None) -> list[dict]:
@@ -116,7 +126,7 @@ def collect_run(run_dir: str) -> list[dict]:
             acc = _read_metrics(d)
             if acc is None:
                 continue
-            rows.append({"run": run, "step": step, "benchmark": name, "acc": acc, "boxed_ratio": _boxed_ratio(d)})
+            rows.append({"run": run, "step": step, "benchmark": name, "acc": acc, **_response_stats(d)})
     return rows
 
 
@@ -125,11 +135,19 @@ def to_wide(rows: list[dict]) -> dict[tuple[str, int], dict]:
     for r in rows:
         wide[(r["run"], r["step"])][r["benchmark"]] = r["acc"]
         wide[(r["run"], r["step"])][f"boxed_{r['benchmark']}"] = r["boxed_ratio"]
+        wide[(r["run"], r["step"])][f"_reflect_{r['benchmark']}"] = (r.get("reflect_count"), r.get("n_responses"))
     for rec in wide.values():
         accs = [rec.get(c) for c in COLS]
         rec["Avg"] = sum(accs) / len(accs) if all(a is not None for a in accs) else None
         boxed = [rec.get(f"boxed_{c}") for c in COLS]
         rec["boxed_avg"] = sum(boxed) / len(boxed) if all(b is not None for b in boxed) else None
+        # Reflection words: pooled over all responses of the 6 benchmarks (AIME/AMC count all 8 samples).
+        pairs = [rec.pop(f"_reflect_{c}", (None, None)) for c in COLS]
+        if all(c is not None and n for c, n in pairs):
+            rec["reflect_count"] = sum(c for c, _ in pairs)
+            rec["reflect_pct"] = 100.0 * rec["reflect_count"] / sum(n for _, n in pairs)
+        else:
+            rec["reflect_count"] = rec["reflect_pct"] = None
     return dict(wide)
 
 
@@ -241,6 +259,36 @@ def training_summary(logs: dict, runs: list[str]) -> tuple[list[str], list[list]
     return headers, rows
 
 
+def saturation_steps(logs: dict, runs: list[str]) -> dict[str, int | None]:
+    """First step where the 10-step mean train accuracy reaches 0.95, for the outcome-reward runs."""
+    out = {}
+    for run in runs:
+        if OPTIMIZED_REWARD.get(run) == "train_accuracy" and logs.get(run):
+            out[run] = summarize_training(logs[run], "train_accuracy")["first_step_reward_ge_0.95"]
+    return out
+
+
+def post_saturation(wide: dict, sat: dict[str, int | None]) -> tuple[list[str], list[list]]:
+    """Paper Sec. 3.2.2: test accuracy at the first checkpoint after train accuracy saturates vs. the final one."""
+    headers = ["Run", "Train acc ≥ 95% at step", "Checkpoint after saturation", "MATH500 there", "Avg there",
+               "Final step", "MATH500 final", "Avg final", "Avg gain after saturation"]
+    rows = []
+    for run, s in sat.items():
+        steps = sorted(st for r, st in wide if r == run and wide[(r, st)]["Avg"] is not None)
+        if not steps:
+            continue
+        fin = wide[(run, steps[-1])]
+        after = [st for st in steps if s is not None and st >= s]
+        if after:
+            at = wide[(run, after[0])]
+            rows.append([RUN_LABELS.get(run, run), s, after[0], _fmt(at["MATH500"]), _fmt(at["Avg"]), steps[-1],
+                         _fmt(fin["MATH500"]), _fmt(fin["Avg"]), f"{fin['Avg'] - at['Avg']:+.1f}"])
+        else:
+            rows.append([RUN_LABELS.get(run, run), "never", "–", "–", "–", steps[-1], _fmt(fin["MATH500"]),
+                         _fmt(fin["Avg"]), "–"])
+    return headers, rows
+
+
 NOTES = """\
 **Notes**
 - *Best-avg* picks the checkpoint by its score on the test benchmarks themselves (the paper's protocol), so it is
@@ -252,6 +300,9 @@ NOTES = """\
   greedy). All models are evaluated in bf16; the paper evaluated fp32 checkpoints (≈ +2 avg in its Tab. 7).
 - \\boxed{} % = share of evaluation responses that contain a `\\boxed{}` answer. It separates format fixing from
   reasoning gains (paper Tab. 14/15).
+- Noise: one binomial standard error is ≈ 2 points on MATH500, ≈ 4–8 on AIME24/AIME25/AMC23 (30–40 problems)
+  and ≈ 1.8 on the 6-benchmark average, so single-checkpoint gaps below ~2 avg points are within noise; trends
+  across several checkpoints are more reliable.
 - Single seed (seed 0), as in the paper. Full list of deviations: `rlvr_trl/README.md` § 3.
 """
 
@@ -273,11 +324,12 @@ def main():
     out = lambda name: os.path.join(args.report, name)  # noqa: E731
 
     # Raw eval data
-    _write_csv(out("results_long.csv"), ["run", "step", "benchmark", "acc", "boxed_ratio"],
-               [[r["run"], r["step"], r["benchmark"], r["acc"], r["boxed_ratio"]]
+    long_fields = ["acc", "boxed_ratio", "reflect_count", "n_responses"]
+    _write_csv(out("results_long.csv"), ["run", "step", "benchmark", *long_fields],
+               [[r["run"], r["step"], r["benchmark"], *[r.get(k) for k in long_fields]]
                 for r in sorted(rows, key=lambda r: (runs.index(r["run"]), r["step"], COLS.index(r["benchmark"])))])
     wide = to_wide(rows)
-    fields = [*COLS, "Avg", *[f"boxed_{c}" for c in COLS], "boxed_avg"]
+    fields = [*COLS, "Avg", *[f"boxed_{c}" for c in COLS], "boxed_avg", "reflect_count", "reflect_pct"]
     _write_csv(out("results_wide.csv"), ["run", "step", *fields],
                [[run, step, *[wide[(run, step)].get(k) for k in fields]]
                 for run, step in sorted(wide, key=lambda k: (runs.index(k[0]), k[1]))])
@@ -289,6 +341,7 @@ def main():
                [[run, r["step"], *[r[n] for n in names]] for run in runs for r in logs.get(run, [])])
 
     # Tables
+    sat = saturation_steps(logs, runs)
     sections = ["# 1-shot RLVR reproduction: results (Qwen2.5-Math-1.5B)\n"]
     tables = [
         ("Main results (paper Tab. 8 format)", "main_results.csv", main_results(wide, runs)),
@@ -297,6 +350,8 @@ def main():
         ("1-shot π1 at matched training steps vs. paper Tab. 15 (MATH500)", "matched_step_pi1.csv",
          matched_step_pi1(wide)),
         ("Training dynamics", "training_summary.csv", training_summary(logs, runs)),
+        ("Post-saturation generalization (paper Sec. 3.2.2 / Fig. 2)", "post_saturation.csv",
+         post_saturation(wide, sat)),
     ]
     for title, csv_name, (headers, trows) in tables:
         if not trows:
@@ -326,6 +381,8 @@ def main():
         "eval_curves.png": plots.plot_eval_curves(wide, out("eval_curves.png")),
         "eval_benchmarks.png": plots.plot_eval_benchmarks(wide, COLS, out("eval_benchmarks.png")),
         "training_curves.png": plots.plot_training_curves(logs, out("training_curves.png")),
+        "post_saturation.png": plots.plot_post_saturation(wide, logs, out("post_saturation.png"), sat),
+        "reflection_words.png": plots.plot_reflection_words(wide, out("reflection_words.png")),
     }
     for name, ok in figures.items():
         print(f"{'wrote' if ok else 'skipped (no data yet)'} {out(name)}")

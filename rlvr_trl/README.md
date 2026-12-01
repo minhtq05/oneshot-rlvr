@@ -98,7 +98,9 @@ written to `reports/`:
 | `results_summary.png` | Headline dot plot: ours (final, best-avg) vs. paper, MATH500 and the 6-benchmark average |
 | `eval_curves.png` | MATH500, the 6-benchmark average and the MATH500 `\boxed{}` % vs. step, with the paper's Tab. 15 points |
 | `eval_benchmarks.png` | Each of the 6 benchmarks vs. step |
-| `training_curves.png` | Train accuracy, train `\boxed{}` ratio, entropy, response length, KL and truncation vs. step |
+| `training_curves.png` | Train accuracy, train `\boxed{}` ratio, entropy, response length, KL (log scale) and truncation vs. step |
+| `post_saturation.csv` / `.png` | Paper Fig. 2: train accuracy vs. test average; test gain after train accuracy reaches 95% |
+| `reflection_words.png` | Paper Fig. 4 (right): % of eval responses with "rethink"/"recheck"/"recalculate" (needs the saved eval generations) |
 | `results_long.csv`, `results_wide.csv`, `training_log.csv` | The raw data behind every figure |
 
 The training curves come from `trainer_state.json` in the latest checkpoint, which pruning keeps.

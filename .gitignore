@@ -5,7 +5,8 @@ outputs/
 wandb/
 rlvr_trl/eval/qwen_eval/
 One-Shot-RLVR/
-verl/mlflow.db
+verl/
+mlflow.db
 mlruns/
 mlartifacts/
 .venv-train/
