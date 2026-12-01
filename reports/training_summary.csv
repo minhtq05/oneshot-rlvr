@@ -1,2 +1,3 @@
 Run,Steps,Optimized reward,Reward (first 10 steps),Reward (last 10 steps),First step with 10-step mean ≥ 0.95,Entropy first→last,Response length first→last,Seconds/step,GPU hours
 E2 1-shot RLVR {π1},500,train_accuracy,0.110,0.999,45,0.095 → 0.071,652 → 486,31,4.3
+E3 full-set RLVR (DSR-sub),500,train_accuracy,0.320,0.445,never,0.109 → 0.105,941 → 829,68,9.5

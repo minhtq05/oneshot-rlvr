@@ -10,6 +10,8 @@
 | E2 1-shot RLVR {π1} | best-avg | 500 | 67.0 | 8.8 | 41.2 | 17.3 | 31.1 | 5.4 | 28.5 | 95.8 | 89.3 |
 | E2 1-shot RLVR {π1} | final | 500 | 67.0 | 8.8 | 41.2 | 17.3 | 31.1 | 5.4 | 28.5 | 95.8 | 89.3 |
 | E2 1-shot RLVR {π1} | paper (Tab. 8/14) | best of 2000 | 72.8 | 15.4 | 51.6 | 29.8 | 33.5 | 7.1 | 35.0 | 97 | 93 |
+| E3 full-set RLVR (DSR-sub) | best-avg | 500 | 68.0 | 10.4 | 49.7 | 22.8 | 31.6 | 4.6 | 31.2 | 96.4 | 91.7 |
+| E3 full-set RLVR (DSR-sub) | final | 500 | 68.0 | 10.4 | 49.7 | 22.8 | 31.6 | 4.6 | 31.2 | 96.4 | 91.7 |
 | E3 full-set RLVR (DSR-sub) | paper (Tab. 8/14) | best of 2000 | 73.6 | 17.1 | 50.6 | 32.4 | 33.6 | 8.3 | 35.9 | 100 | 99 |
 
 ## Best score per benchmark (ours, paper Tab. 9 style)
@@ -17,6 +19,7 @@
 | Run | MATH500 | AIME24 | AMC23 | Minerva | Olympiad | AIME25 | Avg |
 |---|---|---|---|---|---|---|---|
 | E2 1-shot RLVR {π1} | 67.0 (step 500) | 10.8 (step 100) | 43.8 (step 350) | 17.3 (step 500) | 31.1 (step 500) | 6.7 (step 100) | 28.5 (step 500) |
+| E3 full-set RLVR (DSR-sub) | 69.8 (step 250) | 15.0 (step 450) | 49.7 (step 500) | 22.8 (step 500) | 31.7 (step 400) | 7.5 (step 400) | 31.2 (step 500) |
 
 ## 1-shot π1 at matched training steps vs. paper Tab. 15 (MATH500)
 
@@ -32,6 +35,7 @@
 | Run | Steps | Optimized reward | Reward (first 10 steps) | Reward (last 10 steps) | First step with 10-step mean ≥ 0.95 | Entropy first→last | Response length first→last | Seconds/step | GPU hours |
 |---|---|---|---|---|---|---|---|---|---|
 | E2 1-shot RLVR {π1} | 500 | train_accuracy | 0.110 | 0.999 | 45 | 0.095 → 0.071 | 652 → 486 | 31 | 4.3 |
+| E3 full-set RLVR (DSR-sub) | 500 | train_accuracy | 0.320 | 0.445 | never | 0.109 → 0.105 | 941 → 829 | 68 | 9.5 |
 
 **Notes**
 - *Best-avg* picks the checkpoint by its score on the test benchmarks themselves (the paper's protocol), so it is
