@@ -11,3 +11,4 @@ mlruns/
 mlartifacts/
 .venv-train/
 .venv-eval/
+mlflow.db
