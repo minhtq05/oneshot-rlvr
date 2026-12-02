@@ -1,0 +1,3 @@
+Run,Train acc ≥ 95% at step,Checkpoint after saturation,MATH500 there,Avg there,Final step,MATH500 final,Avg final,Avg gain after saturation
+E2 1-shot RLVR {π1},45,50,51.4,22.8,500,67.0,28.5,+5.7
+E3 full-set RLVR (DSR-sub),never,–,–,–,500,68.0,31.2,–

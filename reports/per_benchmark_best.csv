@@ -1,3 +1,5 @@
 Run,MATH500,AIME24,AMC23,Minerva,Olympiad,AIME25,Avg
+E1 format reward (DSR-sub),64.6 (step 500),9.6 (step 350),45.9 (step 500),18.0 (step 500),29.6 (step 300),5.0 (step 400),28.3 (step 500)
 E2 1-shot RLVR {π1},67.0 (step 500),10.8 (step 100),43.8 (step 350),17.3 (step 500),31.1 (step 500),6.7 (step 100),28.5 (step 500)
 E3 full-set RLVR (DSR-sub),69.8 (step 250),15.0 (step 450),49.7 (step 500),22.8 (step 500),31.7 (step 400),7.5 (step 400),31.2 (step 500)
+"X1 {π1}, random reward + clip",43.8 (step 450),7.5 (step 150),37.5 (step 500),10.3 (step 350),26.4 (step 400),5.8 (step 400),20.6 (step 450)
