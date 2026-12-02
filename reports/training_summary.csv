@@ -1,5 +1,5 @@
-Run,Steps,Optimized reward,Reward (first 10 steps),Reward (last 10 steps),First step with 10-step mean ≥ 0.95,Entropy first→last,Response length first→last,Seconds/step,GPU hours
-E1 format reward (DSR-sub),500,train_boxed_ratio,0.938,0.995,50,0.108 → 0.138,950 → 735,68,9.4
-E2 1-shot RLVR {π1},500,train_accuracy,0.110,0.999,45,0.095 → 0.071,652 → 486,31,4.3
-E3 full-set RLVR (DSR-sub),500,train_accuracy,0.320,0.445,never,0.109 → 0.105,941 → 829,68,9.5
-"X1 {π1}, random reward + clip",499,train_random_reward,0.492,0.501,never,0.093 → 0.014,666 → 633,98,6.8
+Run,Steps,Optimized reward,Reward (first 10 steps),Reward (last 10 steps),First step with 10-step mean ≥ 0.95,Entropy first→last,Response length first→last,Seconds/step,GPU hours,"PPO clip binds, reused-batch steps (% tokens)"
+E1 format reward (DSR-sub),500,train_boxed_ratio,0.938,0.995,50,0.108 → 0.138,950 → 735,68,9.4,– (on-policy)
+E2 1-shot RLVR {π1},500,train_accuracy,0.110,0.999,45,0.095 → 0.071,652 → 486,31,4.3,– (on-policy)
+E3 full-set RLVR (DSR-sub),500,train_accuracy,0.320,0.445,never,0.109 → 0.105,941 → 829,68,9.5,– (on-policy)
+"X1 {π1}, random reward + clip",500,train_random_reward,0.495,0.496,never,0.094 → 0.013,660 → 625,68,9.4,0.05
