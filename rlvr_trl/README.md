@@ -198,7 +198,10 @@ python -m rlvr_trl.eval.aggregate           # X1 is in the default run list (ski
 - Accuracy and format are still computed with weight 0, so `rewards/accuracy_reward/mean` (does the model
   get π1 right by accident?) and the train `\boxed{}` ratio are logged as for E2. `rewards/random_reward/mean`
   should hover around 0.5.
-- `clip_ratio/region_mean` (`clip_ratio` in `reports/training_log.csv`) shows how often the clip binds.
+- `clip_ratio/region_mean` (`clip_ratio` in `reports/training_log.csv`) shows how often the clip binds. TRL logs
+  rewards only on the step that generates. The second step of each batch (`generated = 0` in the CSV) logs only
+  loss-side metrics, and it is the only step where the clip can bind. The "Training dynamics" table in
+  `summary.md` reports the mean over those steps; `clip_low`/`clip_high` split it by side.
 - Watch entropy and response length: long, rambling completions make steps slower (`completions/clipped_ratio`).
 - Steps, the optimizer batch and total completions match E2, so compare at matched steps. Each step adds one no-grad
   forward pass for the old log-probs.

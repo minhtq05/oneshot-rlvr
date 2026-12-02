@@ -246,18 +246,20 @@ def matched_step_pi1(wide: dict) -> tuple[list[str], list[list]]:
 def training_summary(logs: dict, runs: list[str]) -> tuple[list[str], list[list]]:
     headers = ["Run", "Steps", "Optimized reward", "Reward (first 10 steps)", "Reward (last 10 steps)",
                "First step with 10-step mean ≥ 0.95", "Entropy first→last", "Response length first→last",
-               "Seconds/step", "GPU hours"]
+               "Seconds/step", "GPU hours", "PPO clip binds, reused-batch steps (% tokens)"]
     rows = []
     for run in runs:
         if run not in OPTIMIZED_REWARD or not logs.get(run):
             continue
         s = summarize_training(logs[run], OPTIMIZED_REWARD[run])
+        clip = s["clip_ratio_reused"]
         rows.append([
             RUN_LABELS.get(run, run), s["steps_logged"], OPTIMIZED_REWARD[run], _fmt(s["reward_first10"], 3),
             _fmt(s["reward_last10"], 3), s["first_step_reward_ge_0.95"] if s["first_step_reward_ge_0.95"] else "never",
             f"{_fmt(s['entropy_first10'], 3)} → {_fmt(s['entropy_last10'], 3)}",
             f"{_fmt(s['length_first10'], 0)} → {_fmt(s['length_last10'], 0)}",
             _fmt(s["mean_step_time_s"], 0), _fmt(s["train_hours"], 1),
+            "– (on-policy)" if clip is None else _fmt(100 * clip, 2),
         ])
     return headers, rows
 
@@ -340,8 +342,9 @@ def main():
     # Training logs
     logs = {run: load_training_log(os.path.join(args.outputs, run)) for run in runs if run != "base"}
     names = list(TRAIN_METRICS.values())
-    _write_csv(out("training_log.csv"), ["run", "step", *names],
-               [[run, r["step"], *[r[n] for n in names]] for run in runs for r in logs.get(run, [])])
+    _write_csv(out("training_log.csv"), ["run", "step", "generated", *names],
+               [[run, r["step"], int(r["generated"]), *[r[n] for n in names]]
+                for run in runs for r in logs.get(run, [])])
 
     # Tables
     sat = saturation_steps(logs, runs)
