@@ -1,0 +1,431 @@
+\documentclass[11pt]{article}
+
+% "final" shows author names (course submission, not anonymous review).
+\usepackage[final]{acl}
+
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{inconsolata}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{xcolor}
+
+\graphicspath{{figures/}}
+
+% Short-hands used throughout.
+\newcommand{\pione}{$\pi_1$}
+\newcommand{\boxedtok}{\texttt{\textbackslash boxed\{\}}}
+\newcommand{\ok}{\textcolor{teal!70!black}{\textbf{Yes}}}
+\newcommand{\partly}{\textcolor{orange!80!black}{\textbf{Partly}}}
+\newcommand{\no}{\textcolor{red!70!black}{\textbf{No}}}
+
+\title{Reproducing One-Shot Reinforcement Learning with Verifiable Rewards\\on a Single GPU, and Testing a Random Reward}
+
+\author{Quang Minh Tran \\
+  University of South Florida \\
+  \texttt{quangminh@usf.edu} \\\And
+  Myat Phone Thant Kyaw \\
+  University of South Florida \\
+  \texttt{myatphonetha@usf.edu} \\}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\citet{wang2025oneshot} report that reinforcement learning with verifiable rewards (RLVR) on a \emph{single} math problem lifts Qwen2.5-Math-1.5B from 36.0\% to 72.8\% on MATH500. This nearly matches training on a 1.2k-example set, and it beats a reward that only checks the answer format. We reproduce the paper's main comparison on one H100 GPU. We reimplement its verl training in TRL and vLLM, and run four experiments for 500 steps each with a 4$\times$ smaller batch. The evaluation pipeline and the format-reward baseline reproduce closely (17.5 vs.\ 17.6 and 28.3 vs.\ 28.7 six-benchmark average). One-shot RLVR works: one example adds 11.0 average points, 80\% of the full-set gain (the paper reports 95\%). Post-saturation generalization also reproduces: after training accuracy on the single example saturates at step 45, the test average still rises by 5.7 points. However, one-shot RLVR does not clearly beat the format-only reward within our budget (28.5 vs.\ 28.3), and most of the gain we measure is format correction. As an extension, we train on the same example with a \emph{random} reward and an active PPO clip, following \citet{shao2025spurious}. This gives a small gain (+2.9 average) that is mostly format, while entropy collapses and the model forgets the training answer.
+\end{abstract}
+
+%=====================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Reinforcement learning with verifiable rewards (RLVR) trains a language model with a rule-based 0/1 reward: a response scores 1 only if its final answer matches the reference. It is a key ingredient of recent reasoning models such as DeepSeek-R1 \citep{guo2025deepseekr1}. Most work on RLVR improves the \emph{algorithm}, for example PPO \citep{schulman2017ppo}, GRPO \citep{shao2024deepseekmath} and DAPO \citep{yu2025dapo}. The \emph{data} side has received much less attention. The closest prior work, LIMR \citep{li2025limr}, shrinks an 8.5k-example training set to 1.4k while keeping performance.
+
+\paragraph{The paper.} We reproduce \emph{``Reinforcement Learning for Reasoning in Large Language Models with One Training Example''} \citep{wang2025oneshot}, NeurIPS 2025. It asks how far the RLVR training set can shrink before performance drops, and its answer is: to one example. With GRPO on a single problem, \pione{}, Qwen2.5-Math-1.5B \citep{yang2024qwen25math} improves from 36.0\% to 72.8\% on MATH500 and from 17.6\% to 35.0\% on a six-benchmark average (best checkpoint of a 2,000-step run, paper Tab.~8). Training on DSR-sub, a 1,209-example subset of DeepScaleR \citep{luo2025deepscaler}, reaches 73.6\% and 35.9\%. The paper also reports:
+(i)~\emph{post-saturation generalization}: test accuracy keeps rising long after training accuracy on \pione{} reaches about 100\%;
+(ii)~1-shot RLVR beats a \emph{format-reward} baseline (28.7 average), which rewards any parseable answer regardless of correctness;
+(iii)~self-reflection words become more frequent late in training; and
+(iv)~ablations show that the policy-gradient loss drives the gain, unlike ``grokking'' \citep{power2022grokking}, and that an entropy bonus helps.
+
+\paragraph{Motivation.} The result is surprising, because it suggests the base model already has the reasoning skill and RLVR mainly elicits it. It also invites caution. Qwen2.5-Math models are known to be sensitive to the prompt and answer format \citep{liu2025understanding}, and the paper itself shows that format correction explains a large part of the gain. A careful reproduction therefore has to separate format fixing from reasoning gains. Finally, the paper trains on 8 GPUs for 2,000 steps. Whether its conclusions hold at a budget a student project can afford is a practical question in its own right.
+
+\paragraph{Scope and findings.} We reproduce four experiments on Qwen2.5-Math-1.5B: the base model (E0), the format-reward baseline (E1), 1-shot RLVR on \pione{} (E2), and full-set RLVR on DSR-sub (E3). We use one H100, TRL \citep{vonwerra2020trl} with vLLM \citep{kwon2023vllm}, 500 steps and 32 prompts per step. We find that:
+\begin{itemize}
+\setlength\itemsep{0pt}
+\item The base model and the format baseline match the paper within 0.4 average points, so our evaluation and reward code reproduce.
+\item 1-shot RLVR gives +11.0 average and +31.2 MATH500, 80\% of the full-set gain at less than half its GPU time.
+\item Post-saturation generalization reproduces (+5.7 average after saturation).
+\item 1-shot RLVR does \emph{not} clearly beat the format reward at 500 steps (28.5 vs.\ 28.3), and we see no rise in self-reflection words.
+\end{itemize}
+As an extension (X1), we ask whether a reward that carries \emph{no} information about correctness also improves the model in the 1-shot setting, as \citet{shao2025spurious} found for full-set training (\S\ref{sec:extension}).
+
+\paragraph{Method in brief.} For a prompt $q$, GRPO samples a group of $G{=}8$ responses $o_1,\dots,o_G$ and scores each with the verifier, $r_i\in\{0,1\}$. Each response gets the group-normalized advantage $\hat A_i = (r_i-\mathrm{mean}(\mathbf r))/\mathrm{std}(\mathbf r)$, so a response is only rewarded relative to its siblings. The loss is
+\begin{equation}
+\begin{split}
+\mathcal L = &-\tfrac{1}{T}\textstyle\sum_{i,t}\min\!\big(\rho_{i,t}\hat A_i,\,\mathrm{clip}(\rho_{i,t},1{\pm}\epsilon)\hat A_i\big)\\
+&+\beta\,\mathrm{KL}(\pi_\theta\Vert\pi_{\text{ref}}) - \alpha\,\mathcal H(\pi_\theta),
+\end{split}
+\label{eq:grpo}
+\end{equation}
+where $\rho_{i,t}=\pi_\theta(o_{i,t}\mid\cdot)/\pi_{\theta_{\text{old}}}(o_{i,t}\mid\cdot)$ is the importance ratio, $T$ the number of tokens, $\epsilon=0.2$, $\beta=\alpha=10^{-3}$, and $\mathcal H$ is the per-token entropy (an exploration \emph{bonus}). If all 8 rewards in a group are equal, every $\hat A_i=0$ and the policy gradient vanishes for that prompt. The paper selects \pione{} with a \emph{historical variance score}: it trains on DSR-sub for 500 steps, records each example's training accuracy per epoch, and ranks examples by the variance of that accuracy. \pione{} ranks first.
+
+%=====================================================================
+\section{Experimental Setup}
+\label{sec:setup}
+
+\paragraph{Model.} All runs start from \textbf{Qwen2.5-Math-1.5B} \citep{yang2024qwen25math}, the paper's default model, with the Qwen2.5-Math chain-of-thought prompt template.
+
+\paragraph{Training data.} \emph{DSR-sub} is the paper's 1,209-problem random subset of the DeepScaleR-Preview dataset \citep{luo2025deepscaler}. \emph{\pione{}} is its top-ranked example (paper Tab.~2), which we take from the authors' release rather than re-running the selection:
+\begin{quote}\small
+The pressure $P$ exerted by wind on a sail varies jointly as the area $A$ of the sail and the cube of the wind's velocity $V$. When the velocity is 8 miles per hour, the pressure on a sail of 2 square feet is 4 pounds. Find the wind velocity when the pressure on 4 square feet of sail is 32 pounds. \emph{(Label: 12.8.)}
+\end{quote}
+The exact answer is $\sqrt[3]{2048}\approx 12.70$, so the label is slightly off. The base model already gets every step except the cube root right: in 128 samples it answers ``12.7'' 57.8\% of the time and the label ``12.8'' only 6.3\% of the time \citep{wang2025oneshot}. As in the paper, \pione{} is copied 128 times so that it can fill a batch.
+
+\paragraph{Runs.} Table~\ref{tab:runs} lists our runs. E1 uses the same data as E3, but its reward is 1 whenever an answer can be parsed from the response, whether or not it is correct (paper App.~C.2.3). It therefore measures how much of the gain comes from learning the output format alone.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+ID & Training data & Reward = 1 if \dots \\
+\midrule
+E0 & none (base model) & -- \\
+E1 & DSR-sub (1,209) & an answer parses \\
+E2 & \pione{} $\times$ 128 & answer $=$ 12.8 \\
+E3 & DSR-sub (1,209) & answer is correct \\
+\midrule
+X1 & \pione{} $\times$ 128 & coin flip, $p=0.5$ \\
+\bottomrule
+\end{tabular}
+\caption{Runs. E0--E3 reproduce the paper; X1 is our extension (\S\ref{sec:extension}).}
+\label{tab:runs}
+\end{table}
+
+\paragraph{Training.} The paper trains with verl \citep{sheng2024hybridflow} on 8 GPUs. We reimplement the run in \textbf{TRL 1.18.2} \citep{vonwerra2020trl}, with vLLM colocated on the same GPU for rollouts. The paper's training code is not used. The reward grader is copied verbatim from verl's DeepScaleR scorer, which extracts the last \boxedtok{} answer and checks math equivalence with string and SymPy rules. 29 unit tests confirm that it gives the same scores as verl's scorer. We keep the paper's hyperparameters: 8 rollouts per prompt at temperature 0.6, constant learning rate $10^{-6}$ with AdamW \citep{loshchilov2019adamw} and weight decay 0.01, KL coefficient $\beta=10^{-3}$, entropy coefficient $\alpha=10^{-3}$, maximum prompt and response lengths of 1,024 and 3,072 tokens, seed 0. We also take one optimizer step per rollout batch, so training is fully on-policy. The paper's text mentions ``8 gradient updates for each rollout step'', but its released script sets the train batch size equal to the PPO mini-batch size (128 prompts), so it also makes one update per rollout (Appendix~\ref{app:onpolicy}). Table~\ref{tab:deviations} lists the settings that differ from the paper.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lllp{2.9cm}@{}}
+\toprule
+Setting & Paper & Ours & Expected effect \\
+\midrule
+Batch & 128$\times$8 & 32$\times$8 & 4$\times$ fewer samples/step \\
+Steps & 2,000 & 500 & no late-training gains \\
+\pione{} seen & $\approx$197k & 16k & $\approx$12$\times$ less training \\
+Eval dtype & fp32 & bf16 & $\approx-2$ avg (paper Tab.~7) \\
+KL clamp & $\pm10$ & none & one KL spike in E3 \\
+\bottomrule
+\end{tabular}
+\caption{Main deviations from the paper, forced by our compute budget. Batch is prompts $\times$ rollouts per step. ``\pione{} seen'' counts prompt copies up to the paper's best \pione{} checkpoint (step 1,540). The full list is in Appendix~\ref{app:deviations}.}
+\label{tab:deviations}
+\end{table}
+
+\paragraph{Evaluation.} We use the paper's Qwen2.5-Math evaluation harness \citep{yang2024qwen25math}, with two small patches for newer vLLM versions. It covers six benchmarks: MATH500 \citep{hendrycks2021math,lightman2023verify} (500 problems), Minerva Math \citep{lewkowycz2022minerva} (272), OlympiadBench \citep{he2024olympiadbench} (675), AIME24 (30), AIME25 (30) and AMC23 (40). The first three are decoded greedily. The three small sets are sampled 8 times at temperature 0.6 and scored as the mean over samples (avg@8). That is 2,247 generations per checkpoint. We report the unweighted six-benchmark average (``Avg''). We also report the \emph{\boxedtok{} ratio}, the share of responses that contain a boxed answer, which separates format fixing from reasoning gains. We evaluate every 50 steps, giving 10 checkpoints per run plus the base model (41 evaluations in all). Following the paper, we report the checkpoint with the best average. Because this selects on the test set, we also report the final checkpoint. For E1--E3 the two coincide at step 500. One binomial standard error is about 2 points on MATH500, 4--8 points on the small sets, and about 1.8 points on the average. Single-checkpoint gaps below about 2 average points are therefore within noise.
+
+%=====================================================================
+\section{Reproduced Results}
+\label{sec:repro}
+
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}llcccccccc@{}}
+\toprule
+Run & Source & MATH500 & AIME24 & AMC23 & Minerva & Olympiad & AIME25 & \textbf{Avg} & \boxedtok{}\,\% \\
+\midrule
+E0 base model      & ours  & 35.8 & 5.4  & 29.1 & 8.1  & 23.4 & 3.3 & \textbf{17.5} & 60.2 \\
+                   & paper           & 36.0 & 6.7  & 28.1 & 8.1  & 22.2 & 4.6 & \textbf{17.6} & 60 \\
+\midrule
+E1 format reward   & ours  & 64.6 & 8.8  & 45.9 & 18.0 & 28.7 & 3.8 & \textbf{28.3} & 97.8 \\
+                   & paper           & 65.0 & 8.3  & 45.9 & 17.6 & 29.9 & 5.4 & \textbf{28.7} & 94 \\
+\midrule
+E2 1-shot \pione{} & ours  & 67.0 & 8.8  & 41.2 & 17.3 & 31.1 & 5.4 & \textbf{28.5} & 95.8 \\
+                   & paper           & 72.8 & 15.4 & 51.6 & 29.8 & 33.5 & 7.1 & \textbf{35.0} & 97 \\
+\midrule
+E3 full DSR-sub    & ours  & 68.0 & 10.4 & 49.7 & 22.8 & 31.6 & 4.6 & \textbf{31.2} & 96.4 \\
+                   & paper           & 73.6 & 17.1 & 50.6 & 32.4 & 33.6 & 8.3 & \textbf{35.9} & 100 \\
+\bottomrule
+\end{tabular}
+\caption{Main results (accuracy, \%). Ours: the base model for E0 and step 500 for E1--E3, which is both the final and the best-average checkpoint. Paper: best-average checkpoint of a 2,000-step run with 128 prompts per step (Tab.~8; \boxedtok{} ratio on MATH500 from Tab.~14). The \boxedtok{} column is the share of MATH500 responses with a boxed answer.}
+\label{tab:main}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{results_summary.png}
+\caption{Ours vs.\ the paper for every run. Filled dot: our final checkpoint (step 500). Diamond: our best-average checkpoint (the same as final except for X1, where it is step 450). Open circle: the paper's best-average checkpoint over 2,000 steps. The gray bars show the gap to the paper.}
+\label{fig:summary}
+\end{figure*}
+
+\subsection{Main comparison}
+\label{sec:main}
+
+Table~\ref{tab:main} and Figure~\ref{fig:summary} compare our runs with the paper.
+
+\paragraph{The evaluation pipeline and the format baseline reproduce.} Our base model scores 17.5 average and 35.8 MATH500 (paper: 17.6 and 36.0). The format-reward run reaches 28.3 and 64.6 (paper: 28.7 and 65.0) and matches the paper on every benchmark within noise. We ran the base-model evaluation as a gate before any training, and this agreement shows that the harness, prompt, and answer extraction behave as in the paper.
+
+\paragraph{1-shot RLVR works.} Training on \pione{} alone raises the average by \textbf{11.0} points (17.5$\to$28.5) and MATH500 by \textbf{31.2} points (35.8$\to$67.0). Full-set RLVR on DSR-sub gives +13.7 and +32.2. One example therefore recovers \textbf{80\%} of the full-set average gain. The paper reports 95\% ($17.4/18.3$). On MATH500 the two runs are within one standard error (67.0 vs.\ 68.0). Most of the gap sits on AMC23 ($-8.4$) and Minerva ($-5.5$).
+
+\paragraph{Our absolute numbers trail the paper's for E2 and E3.} Our 1-shot and full-set runs are 4--7 average points below the paper. We attribute this to the training budget and the evaluation precision rather than to the method. Table~\ref{tab:matched} compares \pione{} at matched training steps (paper Tab.~15). The base model is identical, but the paper's run learns much faster per step: 69.8 MATH500 at step 60 against our 51.4 at step 50. This is expected, because each paper step contains 1,024 rollouts of \pione{} against our 256. At matched \emph{samples}, our step 500 corresponds to the paper's step 125, where the paper is at about 70 MATH500, close to our 67.0. The paper also evaluates fp32 checkpoints, which its own Tab.~7 shows adds about 2 average points, while we evaluate everything in bf16. The format baseline, which saturates early, is less affected by the shorter schedule, and it matches the paper.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}cccc@{}}
+\toprule
+Step & MATH500 & \boxedtok{}\,\% & Source \\
+\midrule
+0   & 36.0 / 35.8 & 59.6 / 60.2 & paper / ours \\
+60 / 50 & 69.8 / 51.4 & 97.4 / 79.4 & paper / ours \\
+500 & 70.4 / 67.0 & 96.6 / 95.8 & paper / ours \\
+\bottomrule
+\end{tabular}
+\caption{1-shot \pione{} at matched training steps (paper Tab.~15 vs.\ ours). The paper's steps contain 4$\times$ more rollouts, so it converges faster per step.}
+\label{tab:matched}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{eval_curves.png}
+\caption{Test accuracy over training. Left: MATH500. Middle: six-benchmark average. Right: share of MATH500 responses with a \boxedtok{} answer. Blue diamonds: the paper's 1-shot \pione{} run at matched steps (Tab.~15; the paper reports no average at those steps). The yellow line is our extension X1 (\S\ref{sec:extension}).}
+\label{fig:evalcurves}
+\end{figure*}
+
+\subsection{Learning curves: 1-shot vs.\ full set vs.\ format}
+\label{sec:curves}
+
+Figure~\ref{fig:evalcurves} shows how the runs evolve. Per-benchmark curves are in Appendix~\ref{app:benchmarks}.
+
+\paragraph{\pione{} and DSR-sub are tied early, then diverge.} Through step 100 the two runs are indistinguishable (DSR-sub minus \pione{}: $-0.3$ average at step 50, $+0.3$ at step 100). From step 150 on, DSR-sub pulls ahead by about 3 points and stays ahead. A single example is as good as 1.2k examples for the first 100 steps, but in our window it does not keep pace.
+
+\paragraph{1-shot RLVR vs.\ the format reward: not separated.} This is the comparison our reproduction most clearly fails to confirm. The paper reports 35.0 vs.\ 28.7, a gap of 6.3 points. At 500 steps we measure 28.5 vs.\ 28.3. \pione{} is ahead at 9 of the 10 checkpoints (+0.9, +1.3, +1.4, $-0.5$, +0.2, +0.6, +0.8, +0.7, +0.2, +0.2 from step 50 to 500), but every gap is within one standard error, and checkpoints from the same run are not independent. The right panel of Figure~\ref{fig:evalcurves} explains why: the format run reaches the highest \boxedtok{} ratio of all runs (97.8\% on MATH500), and both outcome-reward runs end at about 96\%. Up to step 500, most of what RLVR gives this model is the habit of finishing with a boxed answer.
+
+\paragraph{Is there any non-format gain?} A rough indicator is MATH500 accuracy divided by the \boxedtok{} ratio, i.e.\ how often the model is right \emph{when} it commits to a boxed answer. It is 59.5\% for the base model, 66.1\% for the format run, \textbf{69.9\%} for \pione{} and \textbf{70.5\%} for DSR-sub. The outcome-reward runs are right more often when they answer, which hints at a reasoning gain beyond format, but at 500 steps it is small. The harness also accepts some unboxed answers, so this is only an indicator.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{post_saturation.png}
+\caption{Post-saturation generalization (cf.\ paper Fig.~2). Light line: training accuracy (10-step mean, left axis). Dots: test six-benchmark average (right axis). Training accuracy on \pione{} passes 95\% at step 45, but the test average keeps rising from 22.8 to 28.5. Training accuracy on DSR-sub never saturates.}
+\label{fig:postsat}
+\end{figure*}
+
+\subsection{Post-saturation generalization}
+\label{sec:postsat}
+
+Figure~\ref{fig:postsat} reproduces the paper's central qualitative finding. Training accuracy on \pione{} passes 95\% at \textbf{step 45} and stays at about 99.9\% for the rest of the run. The test average nevertheless climbs from \textbf{22.8} at step 50 to \textbf{28.5} at step 500, a gain of \textbf{+5.7} points, and MATH500 rises from 51.4 to 67.0. DSR-sub's training accuracy never saturates (32\%$\to$45\%), which gives the same contrast as the paper's Fig.~2.
+
+\paragraph{How does the model keep learning once \pione{} is solved?} After step 100, \textbf{58\%} of training steps have all 256 rollouts correct, with only 0.6 wrong rollouts per step on average. On those steps every advantage is exactly zero (Eq.~\ref{eq:grpo}), so the only gradients come from the KL term and the entropy bonus. This matches the entropy trace in Figure~\ref{fig:training} (top right). \pione{}'s entropy falls from 0.095 to a minimum of 0.061 around step 180, then rises back to 0.071 while test accuracy keeps improving. We hypothesize that the entropy bonus does much of the post-saturation work. This agrees with the paper's ablation (its Tab.~5), where the entropy loss alone reaches 63.4 MATH500. Testing this directly would need an ablation that we did not run.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{training_curves.png}
+\caption{Training dynamics (thin: per step; thick: 10-step rolling mean). Top: training accuracy on the outcome reward, training \boxedtok{} ratio, and policy entropy. Bottom: mean response length, KL to the reference model (log scale), and the share of responses truncated at 3,072 tokens. For E1 and X1, the accuracy shown is logged with weight 0 and is not optimized.}
+\label{fig:training}
+\end{figure*}
+
+\subsection{Training dynamics and self-reflection}
+\label{sec:dynamics}
+
+Table~\ref{tab:dynamics} summarizes the training logs, and Figure~\ref{fig:training} plots them.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Run & Reward (first$\to$last 10) & Entropy & Resp.\ length \\
+\midrule
+E1 & 0.94 $\to$ 0.99 & .108 $\to$ .138 & 950 $\to$ 735 \\
+E2 & 0.11 $\to$ 1.00 & .095 $\to$ .071 & 652 $\to$ 486 \\
+E3 & 0.32 $\to$ 0.45 & .109 $\to$ .105 & 941 $\to$ 829 \\
+\midrule
+X1 & 0.50 $\to$ 0.50 & .094 $\to$ .013 & 660 $\to$ 625 \\
+\bottomrule
+\end{tabular}
+\caption{Training dynamics: mean of the optimized reward over the first and last 10 steps, per-token entropy, and mean response length in tokens (first$\to$last step).}
+\label{tab:dynamics}
+\end{table}
+
+\paragraph{Responses get shorter.} Every run shortens its responses: \pione{} from 652 to 486 tokens, DSR-sub from 941 to 829, and the format run from 950 to 735. Truncation at 3,072 tokens nearly disappears for \pione{}. As a result, \pione{} steps became faster (about 60\,s to 25\,s). The paper sees response length on \pione{} \emph{increase} only after about 1,300 steps, well past our window.
+
+\paragraph{KL stays small, with one spike.} KL to the base model stays small throughout (\pione{} about 0.015, DSR-sub and format about 0.004). Despite seeing only one problem, \pione{} drifts \emph{further} from the base model than the full-set run. DSR-sub has a one-step KL spike to 335 at step 479, caused by our unclamped k3 estimator \citep{schulman2020kl}, which verl clamps. Training recovered within a step, and the next evaluations show no drop.
+
+\paragraph{Self-reflection does not increase in 500 steps.} Following the paper, we count evaluation responses that contain ``rethink'', ``recheck'' or ``recalculate''. They appear in 1.4\% of base-model responses, 1.3\% for \pione{} at step 500, 1.6\% for DSR-sub and 0.7\% for the format run. Counts are small (about 30 of 2,247 responses), so only the format run's drop is clear. The paper's rise for \pione{} begins after about 1,250 steps, so the absence of a rise here is consistent with our shorter schedule rather than evidence against the claim.
+
+%=====================================================================
+\section{Extension Results}
+\label{sec:extension}
+
+\subsection{Motivation and design}
+
+Our E1 result shows that a reward with no information about correctness already gets as far as \pione{} at 500 steps. \citet{shao2025spurious} push this further: on Qwen2.5-Math-7B, GRPO with \emph{randomly assigned} rewards improves MATH500 by 21.4 points, against 29.1 with ground-truth rewards. They attribute this to a \emph{clipping bias} in the GRPO objective, which ``can amplify high-prior behaviors learned during pretraining even without informative rewards''. We ask whether a random reward also improves the model in the \emph{1-shot} \pione{} setting.
+
+\paragraph{Why the clip has to act.} In our E2 run (and in the paper's released configuration), each rollout batch is used for exactly one optimizer step. Then $\pi_\theta=\pi_{\theta_{\text{old}}}$ at update time, every ratio $\rho_{i,t}=1$, and the clip in Eq.~\ref{eq:grpo} never binds. With a reward drawn independently of the response, $\hat A_i$ is independent of $o_i$, so the policy gradient $\mathbb E[\hat A_i\nabla\log\pi_\theta(o_i)]=\mathbb E[\hat A_i]\,\mathbb E[\nabla\log\pi_\theta(o_i)]=0$ in expectation. Nothing should then be learned beyond the effect of the KL and entropy terms. The clip only matters when an update reuses rollouts from an older policy, so that $\rho_{i,t}$ can leave $[0.8,1.2]$.
+
+\paragraph{Design.} X1 is identical to E2 except for two changes:
+(1)~each response gets a \textbf{Bernoulli(0.5) reward}, drawn independently of its text, as in Shao et al.'s random-reward setting with $\gamma=0.5$; and
+(2)~each vLLM rollout of 512 responses (64 prompt copies $\times$ 8) feeds \textbf{two optimizer steps} of 256 responses. The second step is one update off-policy, so the clip can bind.
+The number of steps (500), the optimizer batch and the total number of samples all match E2, so the two runs can be compared at matched steps. Correctness and format are still logged with weight 0, which tells us whether the model keeps answering \pione{} correctly by accident. We also log how often the clip binds, split into its low side ($\rho<0.8$) and high side ($\rho>1.2$).
+
+\subsection{Results}
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Run & MATH500 & Avg & \boxedtok{}\,\% \\
+\midrule
+E0 base & 35.8 & 17.5 & 60.2 \\
+X1 final (step 500) & 43.0 & 20.4 & 68.4 \\
+X1 best-avg (step 450) & 43.8 & 20.6 & 68.4 \\
+E2 (true reward) & 67.0 & 28.5 & 95.8 \\
+\bottomrule
+\end{tabular}
+\caption{Extension X1: \pione{} with a random reward and an active clip. The \boxedtok{} column is measured on MATH500.}
+\label{tab:x1}
+\end{table}
+
+Table~\ref{tab:x1} gives the scores. The yellow lines in Figures~\ref{fig:evalcurves} and~\ref{fig:training} show the dynamics.
+
+\paragraph{A random reward still helps a little.} At step 500, X1 improves on the base model by \textbf{+7.2 MATH500} and \textbf{+2.9 average}. That is about a quarter of E2's gain (+11.0 average). The curve is noisy: the average swings between 16.5 and 20.6, and it is clearly above the base model only from step 450. Averaged over steps 300--500, the gain is +1.9 points. A coin-flip reward on one example is far weaker than the true reward, but it is not zero.
+
+\paragraph{The gain is mostly format.} The MATH500 \boxedtok{} ratio rises from 60.2\% to 68.4\%. If the model kept the base model's accuracy per boxed answer (59.5\%), the extra boxing alone would give $0.595\times68.4=40.7$ MATH500, which accounts for about two-thirds of the +7.2 points. The remaining 2.3 points are within noise.
+
+\paragraph{The model forgets \pione{}.} Training accuracy on \pione{} falls from about 5\% to \textbf{0\%} from step 133 on (Figure~\ref{fig:training}, top left). The random reward never favours ``12.8'', so the few rollouts that hit the label are not reinforced, and the model settles on its preferred answer.
+
+\paragraph{Entropy collapses.} Per-token entropy drops from 0.094 to \textbf{0.013} even with the entropy bonus on, while E2 stays near 0.07. KL to the base model ends at about 0.045, three times E2's. The model moves \emph{further} from the base model than with the true reward and becomes much more confident, while learning nothing about correctness. This sharpening around the model's existing habits is what the clipping-bias account predicts.
+
+\paragraph{The clip binds, but rarely.} On the off-policy steps, the clip binds on \textbf{0.046\%} of tokens on average. On the on-policy steps it binds on exactly 0\%, as designed. \textbf{83\%} of clipped tokens hit the upper bound ($\rho>1.2$), the side that limits further increases of a token's probability. The rate halves as entropy collapses, from about 0.058\% over the first 50 training steps to 0.026\% over the last 50.
+
+\subsection{Insights}
+
+A reward that carries no information about correctness produces a small, mostly format-driven gain in 1-shot RLVR, together with a strong entropy collapse. This is qualitatively consistent with Shao et al.'s observation, but about an order of magnitude weaker than their full-set result on the 7B model. We cannot attribute the effect to the clip. First, we have no clip-off control run. Second, with only two updates per rollout the clip touches less than 0.1\% of tokens, so other forces may dominate: the entropy bonus, the KL term, and sampling at $T=0.6$. The paper's own ablation also offers context. Even weak signals move this model a lot over 2,000 steps: the entropy loss alone reaches 63.4 MATH500, and a wrong label (``4'') reaches 57.0 (paper Tab.~5). X1's best (43.8) is far below both, at a quarter of the training length. Together with E1, the extension suggests that for Qwen2.5-Math-1.5B, a large part of what any RLVR-style signal does early in training is to fix the output format. The specific contribution of the correct reward needs a longer run to separate.
+
+%=====================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+Table~\ref{tab:verdict} summarizes our verdict on the paper's claims under our budget (500 steps, 32 prompts per step, one GPU). The core phenomenon reproduces: one example gives most of the benefit of 1.2k examples at under half the cost, and test accuracy keeps improving after the example is solved. The stronger claims, that 1-shot RLVR clearly beats a format-only reward and that self-reflection increases, do not appear within our window. Our evidence points to format correction as the dominant effect at this budget. Our extension shows that even a random reward produces a small, mostly format-driven gain in the 1-shot setting, while collapsing entropy.
+
+\begin{table}[t]
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{4.6cm}c@{}}
+\toprule
+Claim of \citet{wang2025oneshot} & Reproduced? \\
+\midrule
+Base model and format baseline scores & \ok{} \\
+1-shot RLVR gives large gains & \ok{} (+11.0 avg) \\
+Post-saturation generalization & \ok{} (+5.7 avg) \\
+1-shot $\approx$ full-set RLVR & \partly{} (80\% vs.\ 95\%) \\
+1-shot beats the format reward & \no{} (+0.2, noise) \\
+More self-reflection late in training & \no{} (not in 500 steps) \\
+\bottomrule
+\end{tabular}
+\caption{Summary of the reproduction.}
+\label{tab:verdict}
+\end{table}
+
+The natural next steps are: longer \pione{} and format runs (1,500+ steps) to see whether the format gap opens; an X1 control with the clip off, and a variant with more updates per rollout; an entropy-only ablation after saturation; and the training-free example-selection score from our proposal.
+
+%=====================================================================
+\section{Resources}
+\label{sec:resources}
+
+All experiments ran on a single \textbf{NVIDIA H100} GPU; the paper used 8 GPUs. Training took 4.3 GPU-hours for E2 (31\,s/step), 9.4 for E1 and 9.5 for E3 (68\,s/step), and 9.4 for X1, about \textbf{33 GPU-hours} in total. Evaluating 41 checkpoints (2,247 generations each) took additional H100 time. % TODO: fill in evaluation GPU-hours.
+We used no paid APIs. All models and datasets are public.
+
+%=====================================================================
+\section{Code}
+\label{sec:code}
+
+Our code is at \url{https://github.com/minhtq05/oneshot-rlvl}. The \texttt{rlvr\_trl/} package holds our standalone TRL + vLLM reimplementation: the training entry point (\texttt{train.py}), reward functions including the verl-equivalent grader and the random reward (\texttt{rewards.py}), one YAML configuration per run (\texttt{configs/}), unit tests, and the evaluation scripts (\texttt{eval/}). The evaluation scripts sweep checkpoints with a small patch to the authors' Qwen2.5-Math evaluation harness, then aggregate the tables and figures in \texttt{reports/}. We reuse the authors' released data files (DSR-sub and \pione{}) and evaluation harness, but none of their training code. \texttt{rlvr\_trl/README.md} gives step-by-step instructions to set up the environments, run each experiment, and regenerate every table and figure in this report.
+
+%=====================================================================
+\section*{Limitations}
+
+Each run uses a single seed (as in the paper), so single-checkpoint differences below about 2 average points are within noise. Our schedule covers about $1/12$ of the training the paper's best \pione{} checkpoint received, and we evaluate in bf16, which costs about 2 average points relative to the paper's fp32 checkpoints. Effects that appear late in training (overfitting after 1.4k steps, longer responses, more self-reflection) are therefore out of reach. We study only one example (\pione{}) and one model, and we do not run the paper's ablations or its other models. Checkpoints are selected on the test set, as in the paper. This does not affect E1--E3, whose best checkpoint is also their final one. The extension has no clip-off control, and with two updates per rollout the clip binds rarely, so its result cannot be attributed to the clipping mechanism. Finally, the reflection-word count and the accuracy-per-boxed-answer ratio are coarse indicators.
+
+\bibliography{references}
+
+\appendix
+
+%=====================================================================
+\section{Full List of Deviations}
+\label{app:deviations}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{@{}p{2.4cm}p{4.2cm}p{4.2cm}p{3.6cm}@{}}
+\toprule
+Item & Paper (verl) & Ours (TRL 1.18.2) & Effect \\
+\midrule
+Batch & 128 prompts $\times$ 8 & 32 prompts $\times$ 8 & compare at matched steps \\
+Steps & 2,000 & 500 & no late-training effects \\
+Entropy bonus & $-0.001\cdot\mathcal H$, token mean per micro-batch & TRL \texttt{entropy\_coef}=0.001, same aggregation & none \\
+PG aggregation & token mean per micro-batch & \texttt{loss\_type=dapo}: token mean over the 256-response batch & minor \\
+KL & k3 clamped to $\pm10$, $\beta=0.001$ & k3 unclamped, $\beta=0.001$ & one-step spike in E3 \\
+IS correction & none & disabled in TRL & matches verl \\
+Reward input & prompt + response & response only & identical for outcome reward (tested) \\
+Format reward & not released & non-empty parsed answer (paper App.~C.2.3) & -- \\
+Grader timeout & none & 10\,s per answer (score 0) & guards against SymPy hangs \\
+Eval precision & fp32 checkpoints & bf16 everywhere & $\approx-2$ avg (paper Tab.~7) \\
+Eval harness & sorted by request id; stop tokens only for ``qwen2'' paths & no sort; stop tokens always & newer vLLM; same decoding \\
+Seed & 1 run & 1 run (seed 0) & same \\
+\bottomrule
+\end{tabular}
+\caption{All differences between the paper's verl configuration and ours.}
+\label{tab:alldeviations}
+\end{table*}
+
+Table~\ref{tab:alldeviations} lists every difference between the paper's verl run and our TRL run. The entropy bonus in TRL 1.18.2 uses the same per-micro-batch token mean as verl, so no custom trainer was needed.
+
+\section{Is the Paper's Training On-Policy?}
+\label{app:onpolicy}
+
+The paper's text states that ``the training batch size and mini-batch size are 128, and we sample 8 responses for each prompt. Therefore, we have 8 gradient updates for each rollout step.'' The released \pione{} script (\nolinkurl{scripts/train/training_1.5b_pi1_r128.sh}) sets both the train batch size and the PPO mini-batch size to 128, both counted in prompts. This gives one optimizer update per rollout batch, and the 8 refers to responses per prompt or to gradient-accumulation micro-batches. Training is therefore on-policy, and the importance ratio is exactly 1 at each update. We matched this in E1--E3. It is also why X1 had to reuse each rollout for a second update before the clip could act.
+
+\section{Per-Benchmark Results}
+\label{app:benchmarks}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{eval_benchmarks.png}
+\caption{Per-benchmark accuracy over training. AIME24 and AIME25 have 30 problems, so one question is worth 3.3 points. Peaks such as \pione{}'s 10.8 on AIME24 at step 100 are within noise.}
+\label{fig:benchmarks}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\small
+\begin{tabular}{@{}lccccccc@{}}
+\toprule
+Run & MATH500 & AIME24 & AMC23 & Minerva & Olympiad & AIME25 & Avg \\
+\midrule
+E1 format & 64.6 (500) & 9.6 (350) & 45.9 (500) & 18.0 (500) & 29.6 (300) & 5.0 (400) & 28.3 (500) \\
+E2 1-shot \pione{} & 67.0 (500) & 10.8 (100) & 43.8 (350) & 17.3 (500) & 31.1 (500) & 6.7 (100) & 28.5 (500) \\
+E3 DSR-sub & 69.8 (250) & 15.0 (450) & 49.7 (500) & 22.8 (500) & 31.7 (400) & 7.5 (400) & 31.2 (500) \\
+X1 random + clip & 43.8 (450) & 7.5 (150) & 37.5 (500) & 10.3 (350) & 26.4 (400) & 5.8 (400) & 20.6 (450) \\
+\bottomrule
+\end{tabular}
+\caption{Best score per benchmark over our checkpoints (step in parentheses), in the style of paper Tab.~9. Selecting each benchmark's maximum separately is optimistic, especially on the small AIME and AMC sets.}
+\label{tab:perbench}
+\end{table*}
+
+Figure~\ref{fig:benchmarks} shows each benchmark over training, and Table~\ref{tab:perbench} gives the best score per benchmark. The gap between \pione{} and DSR-sub at step 500 comes mostly from AMC23 and Minerva. The two are close on MATH500 and OlympiadBench.
+
+\end{document}
