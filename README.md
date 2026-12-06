@@ -1,4 +1,4 @@
-# rlvr_trl: 1-shot RLVR reproduction with TRL + vLLM (1×H100)
+# rlvr_trl: 1-shot RLVR reproduction with TRL + vLLM
 
 Minimal reimplementation of the paper's verl setup for E0–E3 (see `../PLAN.md`). Run all commands from the
 **repo root**. The two reference repos `One-Shot-RLVR/` and `verl/` are read-only.
@@ -23,7 +23,7 @@ rlvr_trl/
   tests/test_aggregate.py      report: smoke run excluded, checkpoint picks, matched steps, all files written
 ```
 
-## 1. Environments (on the H100 box)
+## 1. Environments
 
 ```bash
 # train venv
@@ -60,7 +60,7 @@ source .venv-eval/bin/activate
 bash rlvr_trl/eval/run_eval_ckpts.sh --base
 python -m rlvr_trl.eval.aggregate
 
-# Step 3: smoke test (10 steps, ckpts at 5 and 10), then evaluate one checkpoint end to end
+# Step 3 (unnecessary): smoke test (10 steps, ckpts at 5 and 10), then evaluate one checkpoint end to end
 source .venv-train/bin/activate
 python -m rlvr_trl.train --config rlvr_trl/configs/smoke_pi1.yaml
 source .venv-eval/bin/activate
@@ -70,6 +70,7 @@ bash rlvr_trl/eval/run_eval_ckpts.sh outputs/smoke_pi1 10
 python -m rlvr_trl.train --config rlvr_trl/configs/pi1.yaml
 python -m rlvr_trl.train --config rlvr_trl/configs/dsr_sub.yaml
 python -m rlvr_trl.train --config rlvr_trl/configs/format_dsr_sub.yaml
+python -m rlvr_trl.train --config rlvr_trl/configs/pi1_spurious_clip.yaml
 
 # In case OOM:
 python -m rlvr_trl.train --config rlvr_trl/configs/dsr_sub.yaml \
@@ -80,11 +81,12 @@ python -m rlvr_trl.train --config rlvr_trl/configs/dsr_sub.yaml \
 bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/pi1_r128
 bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/dsr_sub
 bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/format_dsr_sub
+bash rlvr_trl/eval/run_eval_ckpts.sh --prune outputs/pi1_spurious_clip
 python -m rlvr_trl.eval.aggregate           # -> reports/ (see "Report" below)
 ```
 
-**Report** (`python -m rlvr_trl.eval.aggregate`, eval venv). It covers only the E0–E3 runs (`base`,
-`format_dsr_sub`, `pi1_r128`, `dsr_sub`), so the smoke run is left out. Use `--runs` to choose others. It can be
+**Report** (`python -m rlvr_trl.eval.aggregate`, eval venv). It covers only the E0–E3 + X1 runs (`base`,
+`format_dsr_sub`, `pi1_r128`, `dsr_sub`, `pi1_spurious_clip`), so the smoke run is left out. Use `--runs` to choose others. It can be
 re-run any time, including mid-sweep: incomplete checkpoints are marked and never picked as best. Everything is
 written to `reports/`:
 
@@ -122,7 +124,7 @@ batch × accumulation = 256. For the fallback of 16 prompts × 8, use batch × a
 - every training metric each step, all config values as params, and GPU/CPU system metrics
 - checkpoints are not uploaded (`HF_MLFLOW_LOG_ARTIFACTS=FALSE`)
 
-To view it on the H100 box, run the command below and open the port VSCode forwards:
+To view it, run the command below and open the port VSCode forwards:
 ```bash
 mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
 ```

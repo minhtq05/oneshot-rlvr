@@ -1,8 +1,8 @@
-# Plan: Minimal reproduction of 1-shot RLVR with TRL + vLLM on 1×H100
+# Plan: Minimal reproduction of 1-shot RLVR with TRL + vLLM
 
 ## Handoff (read first in a new session)
 
-- **Status (2026-11-23):** code written in `rlvr_trl/`; `rlvr_trl/README.md` is the runbook. Verified locally on CPU: the reward tests pass (29, incl. equivalence with verl's `compute_score`), the chat-template render matches `qwen25-math-cot`, the stop tokens are wired in (base EOS is 151643 only), all configs build a valid `GRPOConfig`, a 2-step tiny-model training run works end to end, and `aggregate.py` works on synthetic outputs. **Next: Section 5 step 1 on the H100 (envs), then step 2 (E0 gate).**
+- **Status (2026-11-23):** code written in `rlvr_trl/`; `rlvr_trl/README.md` is the runbook. Verified locally on CPU: the reward tests pass (29, incl. equivalence with verl's `compute_score`), the chat-template render matches `qwen25-math-cot`, the stop tokens are wired in (base EOS is 151643 only), all configs build a valid `GRPOConfig`, a 2-step tiny-model training run works end to end, and `aggregate.py` works on synthetic outputs. **Next: Section 5 step 1 (envs), then step 2 (E0 gate).**
 - **Change vs. this plan:** TRL is pinned to 1.18.2, which has a built-in `entropy_coef`. It uses the same per-micro-batch token-mean as verl, so `grpo_entropy.py` (Section 2.4) was not written; `configs/base.yaml` sets `entropy_coef: 0.001`. TRL 1.x also removed `max_prompt_length`, so `train.py` enforces it itself. `vllm_importance_sampling_correction` is off to match verl.
 - **Disk (decided 2026-11-23):** checkpoints are rewritten in bf16 on save (`save_bf16: true`). After each run's eval sweep, `run_eval_ckpts.sh --prune` keeps only the best-avg and final checkpoint weights; all eval outputs are kept. Every checkpoint is still saved and evaluated, so the curves are complete.
 - **References:**
@@ -10,7 +10,6 @@
   - `One-Shot-RLVR/` is the paper's repo (train scripts, data parquet files, `Qwen2.5-Eval/`).
   - `verl/` is upstream verl with the paper's changes applied. Run `git -C verl diff` to see them.
 - **Do not modify** `One-Shot-RLVR/` or `verl/`. All new code goes in `rlvr_trl/`. The only exception is the small eval patch in Section 4.1: apply it to a copy of `Qwen2.5-Eval/evaluation`, or keep it as a `.patch` file.
-- **Where things run:** code is written in this folder on a Mac with no GPU. Training and eval run on a single H100 machine that runs on a VSCode server.
 - **Extension (added 2026-12-01):** the only extension is X1 `pi1_spurious_clip`: E2 (π1) with a random Bernoulli(0.5) reward and 2 optimizer steps per generation so the PPO clip can act (after Shao et al. 2025). Design: `rlvr_trl/README.md` § 4.
 - **Open decision:** the final step count and batch size depend on the deadline (ends in a week and we must start now) and on the per-step time measured in the smoke test (Section 3).
 
@@ -53,7 +52,7 @@ These are the facts the reimplementation has to match. They come from `One-Shot-
 | loss aggregation | token-mean over the mini-batch (`masked_mean`) | `loss_type="dapo"` (token-level, normalized by active tokens in the global batch) | Closest match. Avoid `"grpo"` (per-sequence mean) |
 | `rollout.temperature` | 0.6, top_p 1, top_k −1 | `temperature=0.6`, `top_p=1.0` | |
 | `max_prompt_length` / `max_response_length` | 1024 / 3072 | `max_prompt_length=1024`, `max_completion_length=3072` | Qwen2.5-Math-1.5B context = 4096 |
-| precision | FSDP with fp32 master weights, bf16 compute | load the model in fp32 + `bf16=True` | 1.5B: weights, grads and Adam state total about 24 GB fp32, which fits on one H100 alongside vLLM |
+| precision | FSDP with fp32 master weights, bf16 compute | load the model in fp32 + `bf16=True` | 1.5B: weights, grads and Adam state total about 24 GB fp32, which fits on one our gpu alongside vLLM |
 | gradient checkpointing | on | `gradient_checkpointing=True` | |
 | rollout engine | vLLM, TP=2, util 0.7 | `use_vllm=True`, `vllm_mode="colocate"`, `vllm_gpu_memory_utilization≈0.3` | Single GPU, so colocate mode |
 | `save_freq` | 20 | `save_steps=50`, `save_only_model=True` | Coarser, to save eval time and disk |
@@ -76,7 +75,7 @@ These are the facts the reimplementation has to match. They come from `One-Shot-
 - `sh/eval_all_math.sh` runs two `math_eval.py` calls, both with prompt type `qwen25-math-cot`, max_tokens 3072, seed 0, and top_p 1:
   - `aime24x8, aime25x8, amc23x8`: test set repeated 8×, **temperature 0.6** (avg@8)
   - `math500, minerva_math, olympiadbench`: **greedy (temperature 0)**
-- That is 2247 prompts per checkpoint. For a 1.5B model with vLLM on one H100, this takes a few minutes.
+- That is 2247 prompts per checkpoint. For a 1.5B model with vLLM, this takes a few minutes.
 - The paper reports the checkpoint with the **best 6-benchmark average**, plus per-benchmark bests in Tab. 9.
 
 ### 1.5 Parts of the verl diff we deliberately drop

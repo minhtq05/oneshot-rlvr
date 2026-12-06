@@ -24,7 +24,7 @@
 \newcommand{\partly}{\textcolor{orange!80!black}{\textbf{Partly}}}
 \newcommand{\no}{\textcolor{red!70!black}{\textbf{No}}}
 
-\title{Reproducing One-Shot Reinforcement Learning with Verifiable Rewards\\on a Single GPU, and Testing a Random Reward}
+\title{Reproducing One-Shot Reinforcement Learning with Verifiable Rewards\\ and Testing a Random Reward}
 
 \author{Quang Minh Tran \\
   University of South Florida \\
@@ -54,7 +54,7 @@ Reinforcement learning with verifiable rewards (RLVR) trains a language model wi
 
 \paragraph{Motivation.} The result is surprising, because it suggests the base model already has the reasoning skill and RLVR mainly elicits it. It also invites caution. Qwen2.5-Math models are known to be sensitive to the prompt and answer format \citep{liu2025understanding}, and the paper itself shows that format correction explains a large part of the gain. A careful reproduction therefore has to separate format fixing from reasoning gains. Finally, the paper trains on 8 GPUs for 2,000 steps. Whether its conclusions hold at a budget a student project can afford is a practical question in its own right.
 
-\paragraph{Scope and findings.} We reproduce four experiments on Qwen2.5-Math-1.5B: the base model (E0), the format-reward baseline (E1), 1-shot RLVR on \pione{} (E2), and full-set RLVR on DSR-sub (E3). We use one H100, TRL \citep{vonwerra2020trl} with vLLM \citep{kwon2023vllm}, 500 steps and 32 prompts per step. We find that:
+\paragraph{Scope and findings.} We reproduce four experiments on Qwen2.5-Math-1.5B: the base model (E0), the format-reward baseline (E1), 1-shot RLVR on \pione{} (E2), and full-set RLVR on DSR-sub (E3). We use one NVIDIA H100, TRL \citep{vonwerra2020trl} with vLLM \citep{kwon2023vllm}, 500 steps and 32 prompts per step. We find that:
 \begin{itemize}
 \setlength\itemsep{0pt}
 \item The base model and the format baseline match the paper within 0.4 average points, so our evaluation and reward code reproduce.
@@ -84,7 +84,7 @@ where $\rho_{i,t}=\pi_\theta(o_{i,t}\mid\cdot)/\pi_{\theta_{\text{old}}}(o_{i,t}
 \begin{quote}\small
 The pressure $P$ exerted by wind on a sail varies jointly as the area $A$ of the sail and the cube of the wind's velocity $V$. When the velocity is 8 miles per hour, the pressure on a sail of 2 square feet is 4 pounds. Find the wind velocity when the pressure on 4 square feet of sail is 32 pounds. \emph{(Label: 12.8.)}
 \end{quote}
-The exact answer is $\sqrt[3]{2048}\approx 12.70$, so the label is slightly off. The base model already gets every step except the cube root right: in 128 samples it answers ``12.7'' 57.8\% of the time and the label ``12.8'' only 6.3\% of the time \citep{wang2025oneshot}. As in the paper, \pione{} is copied 128 times so that it can fill a batch.
+The exact answer is $\sqrt[3]{2048}\approx 12.70$, so the label is off. The base model already gets every step except the cube root right: in 128 samples it answers ``12.7'' 57.8\% of the time and the label ``12.8'' only 6.3\% of the time \citep{wang2025oneshot}. As in the paper, \pione{} is copied 128 times so that it can fill a batch.
 
 \paragraph{Runs.} Table~\ref{tab:runs} lists our runs. E1 uses the same data as E3, but its reward is 1 whenever an answer can be parsed from the response, whether or not it is correct (paper App.~C.2.3). It therefore measures how much of the gain comes from learning the output format alone.
 
